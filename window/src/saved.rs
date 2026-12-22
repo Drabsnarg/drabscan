@@ -35,6 +35,10 @@ pub struct Narrow {
     pub ages: Vec<String>,
     pub folders: Vec<Vec<u8>>,
     pub loose: bool,
+    /// Only what is directly in the folder, nothing from its subfolders.
+    pub direct: bool,
+    /// Folders without the files in them.
+    pub no_files: bool,
     pub match_case: bool,
     pub whole_word: bool,
     pub match_path: bool,
@@ -69,10 +73,14 @@ impl Narrow {
         let folders = self.pressed(FOLDERS);
         let extensions: Vec<String> =
             types.filter(|t| !t.is_empty()).map(str::to_lowercase).collect();
+        // With files hidden, the types of file say nothing.
+        let extensions = if self.no_files { Vec::new() } else { extensions };
+        let folders_alone = self.no_files || (folders && extensions.is_empty());
         let filter = Filter {
             // Folders pressed with nothing else asks for folders alone.
-            only: (folders && extensions.is_empty()).then_some(Only::Folders),
+            only: folders_alone.then_some(Only::Folders),
             folders_too: folders,
+            direct: self.direct,
             extensions,
             min_size,
             max_size,
@@ -112,11 +120,17 @@ pub fn store(folder: &Path, saved: &[Saved]) -> io::Result<()> {
 
 fn write(saved: &Saved) -> String {
     let n = &saved.narrow;
-    let flags: String =
-        [('l', n.loose), ('c', n.match_case), ('w', n.whole_word), ('p', n.match_path)]
-            .iter()
-            .filter_map(|&(letter, on)| on.then_some(letter))
-            .collect();
+    let flags: String = [
+        ('l', n.loose),
+        ('c', n.match_case),
+        ('w', n.whole_word),
+        ('p', n.match_path),
+        ('d', n.direct),
+        ('f', n.no_files),
+    ]
+    .iter()
+    .filter_map(|&(letter, on)| on.then_some(letter))
+    .collect();
     let join = |all: &[String]| all.join(&AND.to_string());
     let folders: Vec<_> =
         n.folders.iter().map(|f| String::from_utf8_lossy(f).into_owned()).collect();
@@ -163,6 +177,8 @@ fn read(line: &str) -> Option<Saved> {
             ages: each(age),
             folders: each(folder).into_iter().map(String::into_bytes).collect(),
             loose: flags.contains('l'),
+            direct: flags.contains('d'),
+            no_files: flags.contains('f'),
             match_case: flags.contains('c'),
             whole_word: flags.contains('w'),
             match_path: flags.contains('p'),

@@ -211,3 +211,19 @@ fn a_folder_scanned_again_by_itself_still_counts_around_it() {
     assert_eq!(listed(Order::Largest), as_told(&[("a", 1001), ("zed", 1000), ("other", 500)]));
     assert_eq!(listed(Order::Name), as_told(&[("a", 1001), ("other", 500), ("zed", 1000)]));
 }
+
+#[test]
+fn a_folder_can_be_listed_without_what_is_in_its_subfolders() {
+    let here = |under: &[&str]| Filter {
+        direct: true,
+        under: under.iter().map(|u| u.as_bytes().to_vec()).collect(),
+        ..Filter::default()
+    };
+    assert_eq!(names(here(&["/data/Harbor Film"]), ""), ["proxy", "take1.mov"]);
+    // With nothing chosen, it is the top of each scan.
+    assert_eq!(names(here(&[]), ""), ["Harbor Film", "Market", "notes.txt"]);
+    let folders = Filter { only: Some(Only::Folders), ..here(&[]) };
+    assert_eq!(names(folders, ""), ["Harbor Film", "Market"]);
+    let all_folders = Filter { only: Some(Only::Folders), ..Filter::default() };
+    assert_eq!(names(all_folders, ""), ["Harbor Film", "Market", "proxy"]);
+}

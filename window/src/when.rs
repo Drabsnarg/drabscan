@@ -48,7 +48,48 @@ fn offset(seconds: i64) -> i64 {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn offset(seconds: i64) -> i64 {
+    // `time_t` is not as wide on every system.
+    let Some(time) = libc::time_t::try_from(seconds).ok() else {
+        return 0;
+    };
+    // SAFETY: a plain struct that the call only fills, read only if it did.
+    unsafe {
+        let mut parts: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&time, &mut parts).is_null() {
+            return 0;
+        }
+        parts.tm_gmtoff as i64
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
 fn offset(_: i64) -> i64 {
     0
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    /// The system reads `TZ` when it first needs it, and other tests share this
+    /// process, so this one runs itself again in a zone of its own.
+    #[test]
+    fn the_clock_is_local_on_unix() {
+        const AGAIN: &str = "DRABSCAN_ZONE_TEST";
+        if std::env::var_os(AGAIN).is_some() {
+            // Five hours behind in winter, four in summer.
+            assert_eq!(super::local(0), "1969-12-31 19:00");
+            assert_eq!(super::local(16_891_200), "1970-07-15 08:00");
+            return;
+        }
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "when::tests::the_clock_is_local_on_unix"])
+            .env(AGAIN, "1")
+            // The rule is spelled out, so that no zone files are needed.
+            .env("TZ", "EST5EDT,M3.2.0,M11.1.0")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && said.contains("1 passed"), "{said}");
+    }
 }

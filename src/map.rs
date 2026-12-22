@@ -49,6 +49,9 @@ struct Node {
 
 /// How many of the largest are drawn when thin ones make up most of a folder.
 const AT_LEAST: usize = 120;
+/// The least part of a turn that a scanned place gets among several, so that a
+/// small one, such as a network share, can still be seen and clicked.
+const PLACE: f64 = 0.015;
 
 pub struct Map {
     scans: Arc<Vec<Index>>,
@@ -60,15 +63,33 @@ pub struct Map {
 
 /// What stays the same while one ring is worked out.
 struct Ring {
-    total: u64,
     levels: usize,
     smallest: f64,
     slices: Vec<Slice>,
 }
 
-impl Ring {
-    fn turn(&self, size: u64) -> f64 {
-        size as f64 / self.total as f64
+/// The part of a turn that each of these sizes gets. Every place has at least
+/// `PLACE`, and the others share what is left in proportion.
+fn places(sizes: &[u64]) -> Vec<f64> {
+    let least = PLACE.min(1.0 / sizes.len() as f64);
+    let mut small = vec![false; sizes.len()];
+    loop {
+        let floored = small.iter().filter(|&&s| s).count();
+        let rest = 1.0 - least * floored as f64;
+        let big: f64 = sizes.iter().zip(&small).filter(|p| !*p.1).map(|p| *p.0 as f64).sum();
+        let mut again = false;
+        for (at, &size) in sizes.iter().enumerate() {
+            if !small[at] && rest * (size as f64 / big) < least {
+                small[at] = true;
+                again = true;
+            }
+        }
+        if !again {
+            let share = |(&size, &small): (&u64, &bool)| {
+                if small { least } else { rest * (size as f64 / big) }
+            };
+            return sizes.iter().zip(&small).map(share).collect();
+        }
     }
 }
 
@@ -214,22 +235,34 @@ impl Map {
     /// than `smallest` of a turn is put together in one slice, unless that would
     /// hide most of the first ring.
     pub fn arcs(&self, focus: usize, levels: usize, smallest: f64) -> Vec<Slice> {
-        let mut ring = Ring { total: self.size(focus), levels, smallest, slices: Vec::new() };
-        if ring.total > 0 {
-            self.fill(&mut ring, focus, 1, 0, None);
+        let mut ring = Ring { levels, smallest, slices: Vec::new() };
+        if self.size(focus) > 0 {
+            self.fill(&mut ring, focus, 1, (0.0, 1.0), None);
         }
         ring.slices
     }
 
-    /// `before` is how many bytes of the turn come ahead of this folder.
-    fn fill(&self, ring: &mut Ring, folder: usize, level: usize, before: u64, top: Option<usize>) {
+    /// This folder's slices go from `from.0` over `from.1` of a turn.
+    fn fill(
+        &self,
+        ring: &mut Ring,
+        folder: usize,
+        level: usize,
+        from: (f64, f64),
+        top: Option<usize>,
+    ) {
         let node = &self.nodes[folder];
+        let (start, span) = from;
+        let total = node.size.max(1) as f64;
+        let turn = |size: u64| span * (size as f64 / total);
+        // The centre of several scans: its folders are the places scanned.
+        let several = !self.views.contains(&folder) && node.parent.is_none();
         let mut items = Vec::new();
         let (mut rest, mut rest_count) = (0u64, 0u64);
         // The first ring is sorted whole, in case nearly all of it is thin.
         let thinnest = if level == 1 { 0.0 } else { ring.smallest };
         let mut keep = |size: u64, item: Item| {
-            if size > 0 && ring.turn(size) >= thinnest {
+            if size > 0 && (several || turn(size) >= thinnest) {
                 items.push((size, item));
             } else if size > 0 {
                 rest = rest.saturating_add(size);
@@ -245,11 +278,11 @@ impl Map {
             }
         }
         items.sort_by_key(|&(size, _)| std::cmp::Reverse(size));
-        if level == 1 {
-            let mut wide = items.partition_point(|&(size, _)| ring.turn(size) >= ring.smallest);
+        if level == 1 && !several {
+            let mut wide = items.partition_point(|&(size, _)| turn(size) >= ring.smallest);
             // Hundreds of folders of a like size would otherwise be one grey band.
             let shown = items[..wide].iter().fold(0u64, |sum, &(size, _)| sum.saturating_add(size));
-            if ring.turn(shown) < 0.5 {
+            if turn(shown) < 0.5 {
                 wide = wide.max(AT_LEAST.min(items.len()));
             }
             for (size, _) in items.split_off(wide) {
@@ -260,17 +293,22 @@ impl Map {
         if rest_count > 0 {
             items.push((rest, Item::Rest { folder, count: rest_count }));
         }
-        let mut before = before;
-        for (at, (size, item)) in items.into_iter().enumerate() {
+        let widths: Vec<f64> = if several {
+            places(&items.iter().map(|&(size, _)| size).collect::<Vec<_>>())
+        } else {
+            items.iter().map(|&(size, _)| turn(size)).collect()
+        };
+        let mut at_turn = start;
+        for (at, ((size, item), width)) in items.into_iter().zip(widths).enumerate() {
             let top = top.unwrap_or(at);
-            let (start, end) = (ring.turn(before), ring.turn(before.saturating_add(size)));
-            ring.slices.push(Slice { level, start, end, size, item, top });
+            let end = at_turn + width;
+            ring.slices.push(Slice { level, start: at_turn, end, size, item, top });
             if let Item::Folder(child) = item
                 && level < ring.levels
             {
-                self.fill(ring, child, level + 1, before, Some(top));
+                self.fill(ring, child, level + 1, (at_turn, width), Some(top));
             }
-            before = before.saturating_add(size);
+            at_turn = end;
         }
     }
 }

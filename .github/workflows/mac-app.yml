@@ -1,0 +1,23 @@
+name: Mac app
+on:
+  push:
+    branches: [claude/drabscan-release]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dmg:
+    # Builds both kinds of Mac from an Intel one.
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --workspace --locked
+      - run: bash scripts/build-mac.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: drabscan-mac
+          path: |
+            dist/drabscan-*-mac.dmg
+            dist/drabscan-*-mac.dmg.sha256
+          if-no-files-found: error

@@ -166,3 +166,53 @@ fn kind_buttons_can_be_pressed_together() {
         assert_eq!(window.state().found(), found, "after {button}");
     }
 }
+
+fn press(window: &mut Harness<'static, App>, label: &str) {
+    window.get_by_label(label).click();
+    window.run_steps(3);
+    settle(window);
+}
+
+#[test]
+fn the_list_goes_up_a_level_at_a_time() {
+    let (keep, mut window) = scanned();
+    let media = keep.path().join("media");
+    fs::create_dir_all(media.join("Night Market/raw")).unwrap();
+    fs::write(media.join("Night Market/raw/d.txt"), "made up").unwrap();
+    window.state_mut().scan(vec![media], false);
+    settle(&mut window);
+    window.state_mut().set_view(View::Files);
+    window.state_mut().show(Tab::Find);
+    window.run_steps(3);
+    assert_eq!(window.state().found(), 8, "everything");
+    press(&mut window, "This folder only");
+    assert_eq!(window.state().found(), 3, "two folders and a file at the top");
+    window.get_all_by_label_contains("Night Market").next().unwrap().click();
+    window.run_steps(3);
+    press(&mut window, "List its files");
+    assert_eq!(window.state().found(), 3, "raw, b.mp4 and c.mp4");
+    window.get_all_by_label_contains("raw").next().unwrap().click();
+    window.run_steps(3);
+    press(&mut window, "List its files");
+    assert_eq!(window.state().found(), 1);
+    press(&mut window, "⬆ Up a level");
+    assert_eq!(window.state().found(), 3, "back in Night Market");
+    press(&mut window, "⬆ Up a level");
+    assert_eq!(window.state().found(), 3, "the top of the scan");
+}
+
+#[test]
+fn folders_can_be_listed_with_or_without_their_files() {
+    let (_keep, mut window) = scanned();
+    window.state_mut().set_view(View::Files);
+    window.state_mut().show(Tab::Find);
+    window.run_steps(3);
+    press(&mut window, "Show files");
+    assert_eq!(window.state().found(), 2, "folders and subfolders, no files");
+    press(&mut window, "This folder only");
+    assert_eq!(window.state().found(), 2);
+    press(&mut window, "Show files");
+    assert_eq!(window.state().found(), 3, "two folders and the file beside them");
+    press(&mut window, "With subfolders");
+    assert_eq!(window.state().found(), 6);
+}

@@ -42,9 +42,16 @@ pub(crate) struct AppsView {
     pub history: Vec<Entry>,
 }
 
+/// Whether these are Mac apps, which are moved to the Trash.
+fn all_bundles(apps: &[InstalledApp]) -> bool {
+    apps.iter().all(|a| matches!(a.how, How::Bundle(_)))
+}
+
 pub(crate) struct Running {
     control: Arc<Control>,
     of: usize,
+    /// Every one of them goes to the Trash rather than running an uninstaller.
+    trash: bool,
     pub words: String,
 }
 
@@ -80,8 +87,13 @@ impl AppsView {
             ui.spinner();
             ui.label(&running.words);
         });
-        let hint = "Each uninstaller has its own window. drabscan goes on when the app is gone. \
-                    Skip it goes on without waiting.";
+        let hint = if running.trash {
+            "Finder moves each app to the Trash, and may ask for your permission or password. \
+             Skip it goes on without waiting."
+        } else {
+            "Each uninstaller has its own window. drabscan goes on when the app is gone. \
+             Skip it goes on without waiting."
+        };
         ui.label(RichText::new(hint).color(DIM));
         ui.horizontal(|ui| {
             if ui.button("Skip it").clicked() {
@@ -152,10 +164,20 @@ impl AppsView {
         }
         if let Some(chosen) = &self.confirm {
             ui.heading(format!("Uninstall {}?", count(chosen.len() as u64, "app")));
-            ui.label("Each one's own uninstaller runs, one after another. This cannot be undone.");
+            let trash = all_bundles(chosen);
+            ui.label(if trash {
+                "Each one is moved to the Trash by Finder, one after another. You can put it \
+                 back from there until the Trash is emptied."
+            } else {
+                "Each one's own uninstaller runs, one after another. This cannot be undone."
+            });
             let (mut yes, mut no) = (false, false);
             ui.horizontal(|ui| {
-                let words = format!("Yes, uninstall these {}", chosen.len());
+                let words = if trash {
+                    format!("Yes, move {} to the Trash", chosen.len())
+                } else {
+                    format!("Yes, uninstall these {}", chosen.len())
+                };
                 yes = ui.button(RichText::new(words).color(LIVE)).clicked();
                 no = ui.button("Cancel").clicked();
             });
@@ -163,6 +185,8 @@ impl AppsView {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 for app in chosen {
                     let by = match app.publisher.as_str() {
+                        // A Mac app gives none; where it is says which it is.
+                        _ if matches!(app.how, How::Bundle(_)) => app.key.as_str(),
                         "" => "no publisher given",
                         publisher => publisher,
                     };
@@ -264,8 +288,12 @@ impl App {
         self.apps.results.clear();
         self.apps.ticked.clear();
         self.apps.past = false;
-        let running =
-            Running { control: control.clone(), of: chosen.len(), words: "Starting…".into() };
+        let running = Running {
+            control: control.clone(),
+            of: chosen.len(),
+            trash: all_bundles(&chosen),
+            words: "Starting…".into(),
+        };
         self.apps.running = Some(running);
         let log = crate::apps::log_file(self.store.folder.clone());
         crate::work::uninstall(self.system.clone(), chosen, control, log, self.back.clone());

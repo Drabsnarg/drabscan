@@ -244,3 +244,22 @@ fn a_click_goes_into_a_slice_and_the_middle_goes_back() {
     click(&mut window, 0);
     assert_eq!(window.state().focus_name(), top);
 }
+
+#[test]
+fn a_button_takes_the_ring_up_a_level() {
+    let s = Setup::new();
+    let mut window = s.scanned();
+    window.state_mut().set_view(View::Folders);
+    window.run_steps(3);
+    let top = window.state().focus_name();
+    let at = window.state().ring_point(0.01, 1).unwrap();
+    window.hover_at(at);
+    window.step();
+    window.drag_at(at);
+    window.drop_at(at);
+    window.run_steps(3);
+    assert_eq!(window.state().focus_name(), "Harbor Film");
+    window.get_by_label("⬆ Up a level").click();
+    window.run_steps(3);
+    assert_eq!(window.state().focus_name(), top);
+}

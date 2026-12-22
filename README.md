@@ -4,8 +4,8 @@ Drabscan is a file scanner that shows drive status in a visually intuitive and
 easily navigable way, including NAS drives if selected, alongside a file index
 that can help manage those files.
 
-> **Not here yet:** ready-made downloads, and installers for macOS and Linux, so
-> for now you build it yourself.
+> **Not here yet:** an installer for Linux, so there you build it yourself. The
+> Mac download is new and has not yet been tried on a real Mac.
 
 It shows what is using your disk space by codec, project and age, on Windows,
 macOS and Linux. It is made with video projects on a NAS or network share in mind.
@@ -26,6 +26,14 @@ It was built with [Claude Code](https://claude.com/claude-code).
 Answers come from a saved scan, so they do not touch the drive again.
 
 ## Get it
+
+On a Mac, `drabscan-<version>-mac.dmg` holds the app and the terminal command for
+both Intel and Apple silicon, so nothing else needs installing. Open it and drag
+drabscan to Applications. It is not signed with a paid certificate, so the first
+time macOS blocks it: open System Settings > Privacy & Security and choose Open
+Anyway. To let drabscan read every folder, add it there under Full Disk Access.
+
+To build it yourself instead:
 
 You need [Rust](https://rust-lang.org/tools/install) 1.95 or later and
 [Git](https://git-scm.com). On Windows, the Rust installer also offers the
@@ -50,7 +58,9 @@ Open `drabscan-window`. Tick a drive and choose "Scan ticked drives", or choose
 on it, and a scan can be cancelled.
 
 - **The ring** is your folders, largest first. Click a slice to go into it, and
-  the middle to go back. Point at a slice to see its name and size.
+  "Up a level" or the middle to go back. Point at a slice to see its name and
+  size. Among several scanned drives each has a slice wide enough to click, so a
+  small network share shows a little larger than to scale.
 - **Find** searches names as you type.
 - **Codec, Project and Age** are the three breakdowns.
 - **Free up space** suggests which projects to move away to free the space you name.
@@ -122,12 +132,18 @@ item. On Windows the icons and thumbnails are the system's own. A preview or thu
 file, and nothing is ever run or changed. Files kept online only are left alone, and on a network
 drive only the file you choose is read.
 
+A folder can be listed with everything in its subfolders, or "This folder only", and with or
+without the files. "Up a level" lists the folder around it.
+
 An exported list is named for its drives and the time, and says both at its top.
 
 Free up space suggests which projects to move away to free the room you name. It moves nothing.
 Not scanned lists what was left out.
 
-The Apps view (Windows) lists installed apps. Tick several, confirm, and each one's own uninstaller
+On a Mac, the Apps view lists the apps in your Applications folders, apart from Apple's own.
+Tick several and confirm, and Finder moves each to the Trash, where you can put it back.
+
+The Apps view on Windows lists installed apps. Tick several, confirm, and each one's own uninstaller
 runs in turn. An entry that changed after it was listed is not run. What happened is shown at once, and History keeps it, from `uninstall.log` beside the
 saved scans.
 
@@ -135,6 +151,11 @@ To update drabscan, run the newer setup over the installed one.
 
 A network drive is read 4 folders or files at a time, and a local drive 8, to leave room for
 others on the network. `drabscan scan --readers` changes that.
+
+## Mac disk image
+
+On a Mac with Rust, the Xcode command line tools and PowerShell 7, `bash scripts/build-mac.sh`
+builds `dist/drabscan-<version>-mac.dmg`.
 
 ## Windows installer
 

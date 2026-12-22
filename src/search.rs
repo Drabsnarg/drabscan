@@ -103,6 +103,9 @@ pub struct Filter {
     pub codecs: Vec<Codec>,
     /// Only what is inside one of these folders.
     pub under: Vec<Vec<u8>>,
+    /// Only what is directly in those folders, or with none chosen, directly in
+    /// each folder that was scanned. Nothing from their subfolders.
+    pub direct: bool,
     /// Only files that are in no project folder.
     pub loose: bool,
     /// Words that must be somewhere in the folder's path.
@@ -125,6 +128,7 @@ impl Filter {
     pub fn asks(&self) -> bool {
         self.files_only()
             || !self.under.is_empty()
+            || self.direct
             || self.only.is_some()
             || !self.path_words.is_empty()
             || !self.exclude.is_empty()
@@ -388,6 +392,22 @@ impl Query {
             })
             .collect();
         let under: Vec<_> = self.filter.under.iter().map(|u| key(u)).collect();
+        // The folders whose own contents are asked for, when nothing deeper is.
+        let parents: HashSet<Vec<u8>> = match (self.filter.direct, under.is_empty()) {
+            (false, _) => HashSet::new(),
+            (true, true) => selection.views.iter().map(|v| key(v)).collect(),
+            (true, false) => under.iter().cloned().collect(),
+        };
+        let directly_in = |folder: &[u8]| {
+            parents.iter().any(|parent| {
+                is_inside(folder, parent) && {
+                    let below = &folder[parent.len()..];
+                    let below = below.strip_prefix(b"/").or(below.strip_prefix(b"\\"));
+                    let below = below.unwrap_or(&folder[parent.len()..]);
+                    !below.is_empty() && !below.iter().any(|&b| b == b'/' || b == b'\\')
+                }
+            })
+        };
         for (at, part) in selection.parts.iter().enumerate() {
             let index: &'s Index = part.index;
             // Worked out once for each folder, not for each file in it.
@@ -409,9 +429,13 @@ impl Query {
                     if !allowed[id as usize] {
                         continue;
                     }
+                    if self.filter.direct {
+                        if !directly_in(&key(&index.dir_path(id))) {
+                            continue;
+                        }
                     // A folder is not inside itself.
                     // One chosen inside another chosen one is listed all the same.
-                    if !under.is_empty() {
+                    } else if !under.is_empty() {
                         let path = key(&index.dir_path(id));
                         let chosen = under.contains(&path);
                         if chosen && !under.iter().any(|u| *u != path && is_inside(&path, u)) {
@@ -436,6 +460,14 @@ impl Query {
                 continue;
             }
             let codecs = self.codecs(index);
+            // Which folders' files are wanted, worked out once for each folder.
+            let allowed: Vec<bool> = if self.filter.direct {
+                (0..index.dirs.len() as u32)
+                    .map(|id| allowed[id as usize] && parents.contains(&key(&index.dir_path(id))))
+                    .collect()
+            } else {
+                allowed
+            };
             for file in part.files() {
                 if allowed[index.files.dir[file] as usize]
                     && self.file_allows(part, file, &codecs)

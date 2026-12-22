@@ -15,6 +15,7 @@ use drabscan::report::{self, Row, Selection};
 use drabscan::scan::Progress;
 use drabscan::search::Order;
 use drabscan::text::{self, count, number, printable, size};
+use drabscan::volumes::path_key;
 use eframe::egui::{
     self, Align, Color32, FontId, Key, Layout, PopupCloseBehavior, Rect, RichText, Role, Sense,
     TextStyle, Ui, WidgetInfo, pos2, vec2,
@@ -26,6 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 
 const ROW: f32 = 40.0;
+const UP: &str = "⬆ Up a level";
 /// Slices thinner than this part of a turn are drawn together.
 const SMALLEST: f64 = 0.004;
 
@@ -113,6 +115,7 @@ pub(crate) enum Action {
     Uninstall,
     Choose(Vec<u8>),
     Order(Order),
+    Up,
 }
 
 pub struct App {
@@ -407,7 +410,12 @@ impl App {
 
     /// Shows the files a row of a breakdown, or a folder, stands for.
     fn list(&mut self, pick: Pick) {
-        self.narrow = Narrow::default();
+        // Going into a folder keeps how folders are shown.
+        let kept = match pick {
+            Pick::Folder(_) => (self.narrow.direct, self.narrow.no_files),
+            _ => (false, false),
+        };
+        self.narrow = Narrow { direct: kept.0, no_files: kept.1, ..Narrow::default() };
         self.query.clear();
         match pick {
             Pick::Codec(name) => self.narrow.codecs = vec![name],
@@ -416,6 +424,21 @@ impl App {
             Pick::Loose => self.narrow.loose = true,
         }
         self.show(Tab::Find);
+        self.search();
+    }
+
+    /// Lists the folder around the one that is listed, or from the top of a
+    /// scan, everything again.
+    fn up(&mut self) {
+        let [folder] = self.narrow.folders.as_slice() else { return };
+        let same = |a: &[u8], b: &[u8]| {
+            let key = |p: &[u8]| open::system_path(p).map(|p| path_key(&p));
+            key(a) == key(b)
+        };
+        let scans = self.data.iter().flat_map(|d| d.scans.iter());
+        let at_top = scans.map(|s| &s.root).any(|root| same(root, folder));
+        let parent = if at_top { None } else { parent_of(folder) };
+        self.narrow.folders = parent.into_iter().collect();
         self.search();
     }
 
@@ -594,7 +617,9 @@ impl App {
             });
         }
         if self.cancel.is_none() && self.messages.is_empty() {
-            let promise = if self.view == View::Apps {
+            let promise = if self.view == View::Apps && cfg!(target_os = "macos") {
+                "Only apps you tick and confirm are moved to the Trash."
+            } else if self.view == View::Apps {
                 "Only apps you tick and confirm are uninstalled, by their own uninstallers."
             } else {
                 "drabscan never changes, moves or deletes your files."
@@ -658,11 +683,19 @@ impl App {
                 }
             }
         });
-        if ui.button("List these files").clicked()
-            && let Some(path) = map.item_path(Item::Folder(self.focus))
-        {
-            actions.push(Action::List(Box::new(Pick::Folder(path))));
-        }
+        ui.horizontal(|ui| {
+            let parent = map.parent(self.focus);
+            if ui.add_enabled(parent.is_some(), egui::Button::new(UP)).clicked()
+                && let Some(parent) = parent
+            {
+                actions.push(Action::Focus(parent));
+            }
+            if ui.button("List these files").clicked()
+                && let Some(path) = map.item_path(Item::Folder(self.focus))
+            {
+                actions.push(Action::List(Box::new(Pick::Folder(path))));
+            }
+        });
         if self.slices_of != Some(self.focus) {
             self.slices = map.arcs(self.focus, LEVELS, SMALLEST);
             self.slices_of = Some(self.focus);
@@ -735,6 +768,25 @@ impl App {
         let mut changed = false;
         let narrow = &mut self.narrow;
         ui.horizontal_wrapped(|ui| {
+            let inside = narrow.folders.len() == 1;
+            if ui.add_enabled(inside, egui::Button::new(UP)).clicked() {
+                actions.push(Action::Up);
+            }
+            ui.separator();
+            changed |= ui.selectable_value(&mut narrow.direct, false, "With subfolders").changed();
+            changed |= ui.selectable_value(&mut narrow.direct, true, "This folder only").changed();
+            ui.separator();
+            let mut files = !narrow.no_files;
+            if ui.checkbox(&mut files, "Show files").changed() {
+                narrow.no_files = !files;
+                changed = true;
+            }
+            if inside {
+                let name = shorten(&printable(&narrow.folders[0]), 40);
+                ui.label(RichText::new(name).color(DIM));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
             for (at, (name, _)) in KINDS.iter().enumerate() {
                 let on = if at == 0 { narrow.kinds == 0 } else { narrow.pressed(at) };
                 if ui.selectable_label(on, *name).clicked() {
@@ -744,7 +796,12 @@ impl App {
             }
             ui.separator();
             // Says how many are set, so a filter out of sight is not forgotten.
-            let beyond = Narrow { kinds: narrow.kinds, ..Narrow::default() };
+            let beyond = Narrow {
+                kinds: narrow.kinds,
+                direct: narrow.direct,
+                no_files: narrow.no_files,
+                ..Narrow::default()
+            };
             let words = if *narrow == beyond { "Advanced" } else { "Advanced •" };
             ui.toggle_value(&mut self.advanced, words);
             if (*narrow != Narrow::default() || !self.query.is_empty())
@@ -964,6 +1021,7 @@ impl App {
                 }
             }
             Action::List(pick) => self.list(*pick),
+            Action::Up => self.up(),
             Action::SaveFilter => {
                 let name = self.save_as.trim().to_string();
                 self.saved.retain(|s| s.name != name);
@@ -1171,6 +1229,15 @@ fn places(ui: &mut Ui, data: Option<&Data>, chosen: &mut Vec<Vec<u8>>) -> bool {
             }
         });
     changed
+}
+
+/// The folder that a path is in. `C:\` and `/` keep their last separator.
+fn parent_of(path: &[u8]) -> Option<Vec<u8>> {
+    let separator = |b: &u8| *b == b'/' || *b == b'\\';
+    let end = path.iter().rposition(|b| !separator(b))? + 1;
+    let cut = path[..end].iter().rposition(separator)?;
+    let bare = cut == 0 || path[cut - 1] == b':';
+    Some(path[..cut + usize::from(bare)].to_vec())
 }
 
 pub(crate) fn shorten(name: &str, most: usize) -> String {

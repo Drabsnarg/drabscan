@@ -242,3 +242,25 @@ fn many_equal_folders_still_show_as_a_ring_and_not_one_grey_band() {
     assert_eq!(first[120].item, Item::Rest { folder: 0, count: 380 });
     assert!((first[120].end - 1.0).abs() < 1e-9);
 }
+
+#[test]
+fn a_small_scanned_place_still_has_its_own_slice() {
+    // A network share is often tiny beside the computer's own disks.
+    let scan = |root: &str, size| {
+        let mut b = Builder::new(root.into(), 1);
+        let file = NewFile { name: b"a.mov", size, modified: 0, codec: 0 };
+        b.add_file(0, file);
+        b.finish()
+    };
+    let map = Map::new(Arc::new(vec![scan("/big", 1_000_000_000), scan("/share", 1_000)]));
+    let slices = map.arcs(0, 4, 0.004);
+    let share = child(&map, 0, "/share");
+    let own = slices.iter().find(|s| s.item == Item::Folder(share)).expect("its own slice");
+    assert_eq!(own.size, 1_000);
+    assert!(own.end - own.start > 0.01, "wide enough to see and click");
+    let level_one: f64 = slices.iter().filter(|s| s.level == 1).map(|s| s.end - s.start).sum();
+    assert!((level_one - 1.0).abs() < 1e-9, "the ring is still one whole turn");
+    // What is inside the small place stays within its slice.
+    let inside = slices.iter().filter(|s| s.level == 2 && s.start >= own.start);
+    assert!(inside.clone().count() == 1 && inside.clone().all(|s| s.end <= own.end + 1e-9));
+}

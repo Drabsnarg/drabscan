@@ -273,3 +273,217 @@ fn only_a_well_formed_product_code_is_treated_as_windows_installer() {
     ];
     assert_eq!(how, expected);
 }
+
+#[test]
+fn an_unquoted_command_runs_the_longest_program_that_is_really_there() {
+    use drabscan_window::apps::split_with;
+    let command = r"C:\x\Foo.exe old\un.exe /S";
+    let whole = r"C:\x\Foo.exe old\un.exe";
+    let both = |p: &str| p == whole || p == r"C:\x\Foo.exe";
+    assert_eq!(split_with(command, &both), (whole.into(), "/S".into()));
+    let short = |p: &str| p == r"C:\x\Foo.exe";
+    assert_eq!(split_with(command, &short), (r"C:\x\Foo.exe".into(), r"old\un.exe /S".into()));
+    // With none of them on disk, the first ending is taken, as before.
+    assert_eq!(split_with(command, &|_| false), (r"C:\x\Foo.exe".into(), r"old\un.exe /S".into()));
+}
+
+/// The same, against real files. They are empty and nothing is run.
+#[cfg(windows)]
+#[test]
+fn the_files_on_disk_decide_where_a_program_name_ends() {
+    use drabscan_window::apps::split;
+    let keep = tempfile::tempdir().unwrap();
+    let at = keep.path().to_str().unwrap();
+    std::fs::write(keep.path().join("Foo.exe"), "").unwrap();
+    std::fs::create_dir(keep.path().join("Foo.exe old")).unwrap();
+    let whole = format!(r"{at}\Foo.exe old\un.exe");
+    std::fs::write(&whole, "").unwrap();
+    assert_eq!(split(&format!("{whole} /S")), (whole.clone(), "/S".into()));
+}
+
+#[test]
+fn doubled_quotes_are_understood_and_an_empty_program_is_refused() {
+    use drabscan_window::apps::{program_of, split};
+    let expected = |p: &str, r: &str| (p.to_string(), r.to_string());
+    assert_eq!(split(r#"""C:\x\un.exe"" /S"#), expected(r"C:\x\un.exe", "/S"));
+    assert_eq!(split(r#"""C:\A b\un.exe"""#), expected(r"C:\A b\un.exe", ""));
+    assert_eq!(split(r#""C:\a.exe" "two words""#), expected(r"C:\a.exe", r#""two words""#));
+    for empty in [r#""""#, r#""" /S"#, r#"" " /S"#, r#"""#, "  "] {
+        let why = program_of(empty).unwrap_err();
+        assert!(why.contains("names no program"), "{empty:?}: {why}");
+    }
+    assert_eq!(program_of(r#""C:\a.exe" /S"#), Ok(expected(r"C:\a.exe", "/S")));
+}
+
+/// Made-up bundles in a temporary folder. The property list is read as text.
+mod bundles {
+    use super::*;
+    use drabscan_window::apps::mac::{self, Bundles};
+    use std::path::{Path, PathBuf};
+
+    fn read(plist: &Path) -> Option<String> {
+        std::fs::read_to_string(plist).ok()
+    }
+
+    fn plist(pairs: &[(&str, &str)]) -> String {
+        let pairs: String =
+            pairs.iter().map(|(k, v)| format!("<key>{k}</key>\n<string>{v}</string>\n")).collect();
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"x\">\n\
+             <plist version=\"1.0\">\n<dict>\n\
+             <key>Nested</key><array><dict><key>CFBundleIdentifier</key>\
+             <string>com.apple.not.this.one</string></dict></array>\n\
+             <key>Empty</key><dict/>\n<key>Yes</key><true/>\n{pairs}</dict>\n</plist>\n"
+        )
+    }
+
+    fn bundle(folder: &Path, name: &str, id: &str, more: &[(&str, &str)]) -> PathBuf {
+        let at = folder.join(name);
+        std::fs::create_dir_all(at.join("Contents/MacOS")).unwrap();
+        let mut pairs = vec![("CFBundleIdentifier", id)];
+        pairs.extend(more);
+        std::fs::write(at.join("Contents/Info.plist"), plist(&pairs)).unwrap();
+        at
+    }
+
+    fn of(folder: &Path, trashed: Arc<Mutex<Vec<PathBuf>>>) -> Bundles {
+        Bundles {
+            folders: vec![folder.into()],
+            read: Box::new(read),
+            trash: Box::new(move |path: &Path| {
+                trashed.lock().unwrap().push(path.into());
+                std::fs::remove_dir_all(path).map_err(|e| e.to_string())
+            }),
+            own: None,
+        }
+    }
+
+    #[test]
+    fn bundles_are_listed_from_their_property_lists() {
+        let keep = tempfile::tempdir().unwrap();
+        let apps = keep.path().join("Applications");
+        let paint = bundle(
+            &apps,
+            "Paint.app",
+            "org.example.paint",
+            &[
+                ("CFBundleName", "Paint"),
+                ("CFBundleDisplayName", "Paint &amp; Draw &#233;"),
+                ("CFBundleShortVersionString", "2.5"),
+                ("CFBundleVersion", "812"),
+            ],
+        );
+        std::fs::write(paint.join("Contents/MacOS/paint"), vec![0u8; 5000]).unwrap();
+        bundle(
+            &apps.join("Utilities"),
+            "Tool.app",
+            "org.example.tool",
+            &[("CFBundleVersion", "7")],
+        );
+        bundle(&apps.join("Utilities/Deeper"), "Far.app", "org.example.far", &[]);
+        bundle(&apps, "Safari.app", "com.apple.Safari", &[]);
+        bundle(&apps, "drabscan.app", "org.example.scan", &[]);
+        let own = bundle(&apps, "Renamed.app", "org.example.renamed", &[]);
+        std::fs::create_dir_all(apps.join("Broken.app/Contents")).unwrap();
+        std::fs::write(apps.join("Broken.app/Contents/Info.plist"), "not a list").unwrap();
+        std::fs::create_dir_all(apps.join("Hollow.app")).unwrap();
+
+        let missing = keep.path().join("nobody/Applications");
+        let exe = own.join("Contents/MacOS/drabscan");
+        std::fs::write(&exe, "").unwrap();
+        let (mut list, problems) = mac::list(&[apps.clone(), missing], &read, Some(&exe));
+        list.sort_by(|a, b| a.name.cmp(&b.name));
+
+        let names: Vec<_> = list.iter().map(|a| (a.name.as_str(), a.version.as_str())).collect();
+        assert_eq!(names, [("Paint & Draw é", "2.5"), ("Tool", "7")]);
+        assert_eq!(list[0].how, How::Bundle("org.example.paint".into()));
+        assert_eq!(list[0].key, paint.to_str().unwrap());
+        let plist = std::fs::metadata(paint.join("Contents/Info.plist")).unwrap().len();
+        assert_eq!(list[0].size, Some(5000 + plist));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("Broken.app"), "{problems:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_not_followed() {
+        use std::os::unix::fs::symlink;
+        let keep = tempfile::tempdir().unwrap();
+        let (apps, elsewhere) = (keep.path().join("Applications"), keep.path().join("elsewhere"));
+        let real = bundle(&elsewhere, "Real.app", "org.example.real", &[]);
+        let paint = bundle(&apps, "Paint.app", "org.example.paint", &[]);
+        symlink(&real, apps.join("Linked.app")).unwrap();
+        symlink(&elsewhere, apps.join("Folder")).unwrap();
+        symlink(&real, paint.join("Contents/big")).unwrap();
+        let (list, _) = mac::list(&[apps], &read, None);
+        assert_eq!(list.len(), 1);
+        let plist = std::fs::metadata(paint.join("Contents/Info.plist")).unwrap().len();
+        assert_eq!(list[0].size, Some(plist));
+    }
+
+    #[test]
+    fn only_the_bundle_that_was_listed_goes_to_the_trash() {
+        let keep = tempfile::tempdir().unwrap();
+        let paint = bundle(keep.path(), "Paint.app", "org.example.paint", &[]);
+        let sound = bundle(keep.path(), "Sound.app", "org.example.sound", &[]);
+        let trashed = Arc::new(Mutex::new(Vec::new()));
+        let system = of(keep.path(), trashed.clone());
+        let (mut list, _) = system.list();
+        list.sort_by(|a, b| a.name.cmp(&b.name));
+        assert!(system.present(&list[0]) && system.unchanged(&list[0]));
+
+        // Another app now sits where Sound was.
+        std::fs::remove_dir_all(&sound).unwrap();
+        bundle(keep.path(), "Sound.app", "org.example.other", &[]);
+        assert!(!system.present(&list[1]) && !system.unchanged(&list[1]));
+        assert!(system.uninstall(&list[1]).is_err());
+        assert!(trashed.lock().unwrap().is_empty());
+
+        // A list that cannot be read is not proof that the app has gone.
+        std::fs::write(paint.join("Contents/Info.plist"), "half written").unwrap();
+        assert!(system.present(&list[0]) && !system.unchanged(&list[0]));
+        assert!(system.uninstall(&list[0]).is_err());
+
+        bundle(keep.path(), "Paint.app", "org.example.paint", &[]);
+        assert_eq!(system.uninstall(&list[0]), Ok(()));
+        assert_eq!(*trashed.lock().unwrap(), [paint]);
+        assert!(!system.present(&list[0]));
+    }
+
+    #[test]
+    fn the_path_reaches_the_script_only_as_an_argument() {
+        let path = Path::new("/Applications/Odd \"quoted\" $(name).app");
+        let args = mac::trash_args(path);
+        assert_eq!(args.last().unwrap(), path.as_os_str());
+        let script = &args[..args.len() - 1];
+        assert!(script.iter().all(|a| !a.to_string_lossy().contains("Odd")));
+        assert!(script.iter().any(|a| a.to_string_lossy().contains("item 1 of argv")));
+        assert!(mac::trash_error("execution error: Not authorized (-1743)").contains("Automation"));
+        assert!(mac::trash_error("execution error: User canceled. (-128)").contains("cancelled"));
+    }
+
+    #[test]
+    fn the_window_says_that_a_bundle_goes_to_the_trash() {
+        let keep = tempfile::tempdir().unwrap();
+        let apps = keep.path().join("Applications");
+        let paint = bundle(&apps, "Paint.app", "org.example.paint", &[]);
+        let system = Arc::new(of(&apps, Arc::new(Mutex::new(Vec::new()))));
+        let store = Store { folder: keep.path().join("data") };
+        let mut window = Harness::builder()
+            .with_size([1280.0, 800.0])
+            .build_eframe(move |cc| App::with_apps(cc.egui_ctx.clone(), store, system));
+        window.state_mut().set_view(View::Apps);
+        steps(&mut window, |w| !w.state().busy());
+
+        click(&mut window, "Paint");
+        click(&mut window, "Uninstall 1 app…");
+        window.get_by_label_contains("moved to the Trash");
+        window.get_by_label_contains(paint.to_str().unwrap());
+        assert!(window.query_by_label_contains("cannot be undone").is_none());
+        click(&mut window, "Yes, move 1 to the Trash");
+        steps(&mut window, |w| !w.state().busy());
+        window.get_by_label_contains("Paint: uninstalled");
+        assert!(!paint.exists());
+    }
+}
