@@ -87,6 +87,7 @@ fn ticked_apps_are_uninstalled_only_after_a_yes_and_each_result_is_said() {
     click(&mut window, "Stubborn");
     click(&mut window, "Broken");
     click(&mut window, "Uninstall 3 apps…");
+    window.get_by_label("• Paint Demo  1.0  ·  Example Co");
     click(&mut window, "Cancel");
     assert!(apps.ran.lock().unwrap().is_empty(), "nothing runs without a yes");
 
@@ -181,4 +182,94 @@ fn what_happened_is_said_truthfully() {
     let expected = [("Moved".into(), Outcome::Gone), ("Launcher".into(), Outcome::Removed)];
     assert_eq!(ended, expected);
     assert!(start.elapsed() < Duration::from_secs(20));
+}
+
+/// A registry entry can be rewritten between listing it and saying yes. What
+/// was listed is what was agreed to, so nothing else may run.
+#[cfg(windows)]
+#[test]
+fn an_entry_that_changed_since_it_was_listed_is_not_run() {
+    use drabscan_window::apps::{Control, Outcome, Step, System, batch};
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+
+    let root = format!(r"Software\drabscan-test-changed-{}", std::process::id());
+    let user = RegKey::predef(HKEY_CURRENT_USER);
+    let set = |key: &str, name: &str, command: &str| {
+        let (entry, _) = user.create_subkey(format!(r"{root}\{key}")).unwrap();
+        entry.set_value("DisplayName", &name).unwrap();
+        entry.set_value("UninstallString", &command).unwrap();
+    };
+    // Each command would remove its own marker, so a run can be seen.
+    let remove = |marker: &str| {
+        user.create_subkey(format!(r"{root}\{marker}")).unwrap();
+        format!(r#""C:\Windows\System32\reg.exe" delete "HKCU\{root}\{marker}" /f"#)
+    };
+    let (first, second) = (remove("ran-first"), remove("ran-second"));
+    set("renamed", "Paint Demo", &first);
+    set("rewired", "Sound Demo", &first);
+
+    let system = System::under(&root);
+    let (mut chosen, _) = system.list();
+    chosen.sort_by(|a, b| a.name.cmp(&b.name));
+    set("renamed", "Other Demo", &first);
+    set("rewired", "Sound Demo", &second);
+
+    let apps: Arc<dyn Apps> = Arc::new(System::under(&root));
+    let mut ended = Vec::new();
+    let control = Control::default();
+    batch(&apps, &chosen, &control, |step| match step {
+        // A command that wrongly ran leaves its entry listed; do not wait on it.
+        Step::Waiting(_) => control.skip.store(true, std::sync::atomic::Ordering::Relaxed),
+        Step::Ended(app, outcome) => ended.push((app.name.clone(), outcome)),
+        Step::Started(..) => {}
+    });
+    let direct: Vec<_> = chosen.iter().map(|app| system.uninstall(app).is_err()).collect();
+    let untouched = ["ran-first", "ran-second"]
+        .map(|marker| user.open_subkey(format!(r"{root}\{marker}")).is_ok());
+    user.delete_subkey_all(&root).unwrap();
+
+    let gone = |name: &str| (name.to_string(), Outcome::Gone);
+    assert_eq!(ended, [gone("Paint Demo"), gone("Sound Demo")]);
+    assert_eq!(direct, [true, true], "the runner itself refuses too");
+    assert_eq!(untouched, [true, true], "neither command ran");
+}
+
+/// Only a whole product code is ever handed to Windows Installer.
+#[cfg(windows)]
+#[test]
+fn only_a_well_formed_product_code_is_treated_as_windows_installer() {
+    use drabscan_window::apps::System;
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+
+    let root = format!(r"Software\drabscan-test-msi-{}", std::process::id());
+    let user = RegKey::predef(HKEY_CURRENT_USER);
+    let good = "{01234567-89AB-CDEF-0123-456789ABCDEF}";
+    let keys = [
+        ("Good", good),
+        ("Extra", "{01234567-89AB-CDEF-0123-456789ABCDEF} /qn extra"),
+        ("Words", "{MADE-UP} /qn extra"),
+        ("Short", "{01234567-89AB-CDEF-0123-456789ABCDE}"),
+        ("Letters", "{0123456Z-89AB-CDEF-0123-456789ABCDEF}"),
+    ];
+    for (name, key) in keys {
+        let (entry, _) = user.create_subkey(format!(r"{root}\{key}")).unwrap();
+        entry.set_value("DisplayName", &name).unwrap();
+        entry.set_value("WindowsInstaller", &1u32).unwrap();
+    }
+    let (apps, _) = System::under(&root).list();
+    user.delete_subkey_all(&root).unwrap();
+
+    let mut how: Vec<_> = apps.into_iter().map(|a| (a.name, a.how)).collect();
+    how.sort_by(|a, b| a.0.cmp(&b.0));
+    let none = |name: &str| (name.to_string(), How::None);
+    let expected = [
+        none("Extra"),
+        ("Good".to_string(), How::Msi(good.into())),
+        none("Letters"),
+        none("Short"),
+        none("Words"),
+    ];
+    assert_eq!(how, expected);
 }

@@ -42,6 +42,11 @@ pub trait Apps: Send + Sync + 'static {
     fn uninstall(&self, app: &InstalledApp) -> Result<(), String>;
     /// Whether the app is still listed as installed.
     fn present(&self, app: &InstalledApp) -> bool;
+    /// Whether it is still listed as it was when it was chosen, so that what
+    /// would run now is what was agreed to.
+    fn unchanged(&self, app: &InstalledApp) -> bool {
+        self.present(app)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,7 +55,7 @@ pub enum Outcome {
     StillThere,
     /// Skipped before its uninstaller had ended.
     LeftOpen,
-    /// It was not listed under that name any more, so nothing was run.
+    /// It was not listed as before any more, so nothing was run.
     Gone,
     Failed(String),
     NotRun,
@@ -62,7 +67,7 @@ impl Outcome {
             Outcome::Removed => "uninstalled".into(),
             Outcome::StillThere => "still installed".into(),
             Outcome::LeftOpen => "skipped while its uninstaller was still open".into(),
-            Outcome::Gone => "no longer listed, so nothing was run. Press Refresh".into(),
+            Outcome::Gone => "no longer listed as it was, so nothing was run. Press Refresh".into(),
             Outcome::Failed(why) => format!("not uninstalled, {why}"),
             Outcome::NotRun => "not started".into(),
         }
@@ -110,7 +115,7 @@ fn one(
     control: &Control,
     say: &mut impl FnMut(Step),
 ) -> Outcome {
-    if !apps.present(app) {
+    if !apps.unchanged(app) {
         return Outcome::Gone;
     }
     // Asking about a Store app starts PowerShell, so it is asked less often.
@@ -253,7 +258,7 @@ mod windows {
             }
             let code = path.rsplit('\\').next().unwrap_or_default();
             let command = text("UninstallString");
-            let how = if number("WindowsInstaller") == Some(1) && code.starts_with('{') {
+            let how = if number("WindowsInstaller") == Some(1) && is_product_code(code) {
                 How::Msi(code.into())
             } else if command.trim().is_empty() {
                 How::None
@@ -285,6 +290,15 @@ mod windows {
                 .to_string(),
             })
         }
+    }
+
+    /// `{8-4-4-4-12}` in hex and nothing else, since it goes to Windows Installer.
+    fn is_product_code(code: &str) -> bool {
+        let Some(inner) = code.strip_prefix('{').and_then(|c| c.strip_suffix('}')) else {
+            return false;
+        };
+        let groups = inner.split('-').map(str::len);
+        groups.eq([8, 4, 4, 4, 12]) && inner.chars().all(|c| c == '-' || c.is_ascii_hexdigit())
     }
 
     fn powershell(script: &str) -> Result<String, String> {
@@ -395,6 +409,9 @@ mod windows {
         }
 
         fn uninstall(&self, app: &InstalledApp) -> Result<(), String> {
+            if matches!(app.how, How::Msi(_) | How::Command(_)) && !self.unchanged(app) {
+                return Err("its entry changed since it was listed. Press Refresh".into());
+            }
             match &app.how {
                 How::Msi(code) => run_and_wait("msiexec.exe", &format!("/x{code}")),
                 How::Command(command) => {
@@ -418,6 +435,15 @@ mod windows {
             }
             let Some((hive, path)) = app.key.split_once('\\') else { return true };
             self.entry(hive, path).is_some()
+        }
+
+        fn unchanged(&self, app: &InstalledApp) -> bool {
+            // A Store package's full name is itself what gets removed.
+            if matches!(app.how, How::Store(_)) {
+                return self.present(app);
+            }
+            let Some((hive, path)) = app.key.split_once('\\') else { return false };
+            self.entry(hive, path).is_some_and(|now| now.name == app.name && now.how == app.how)
         }
     }
 }

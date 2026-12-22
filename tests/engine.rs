@@ -165,7 +165,7 @@ impl Scan {
             Request {
                 path: &self.keep.path().join("media"),
                 recheck: false,
-                readers: 2,
+                readers: Some(2),
                 replace,
                 cancel: Some(&cancel),
             },

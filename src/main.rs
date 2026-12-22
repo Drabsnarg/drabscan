@@ -40,9 +40,9 @@ enum Command {
         /// Open every media file again, even those that look unchanged
         #[arg(long)]
         recheck: bool,
-        /// How many folders or files to read at once
-        #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u16).range(1..=64))]
-        readers: u16,
+        /// How many folders or files to read at once [default: 8, or 4 on a network drive]
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=64))]
+        readers: Option<u16>,
         /// Accept the result even if a folder that had files is now empty
         #[arg(long)]
         replace: bool,
@@ -149,7 +149,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<(), Failure> {
     match cli.command {
         Command::Drives => drives(&store, &volumes, out),
         Command::Scan { path: Some(path), recheck, readers, replace } => {
-            run_scan(&store, &path, recheck, readers as usize, replace, out)
+            run_scan(&store, &path, recheck, readers.map(usize::from), replace, out)
         }
         Command::Scan { path: None, .. } => {
             let mut list = Vec::new();
@@ -226,7 +226,7 @@ fn run_scan(
     store: &Store,
     typed: &Path,
     recheck: bool,
-    readers: usize,
+    readers: Option<usize>,
     replace: bool,
     out: &mut impl Write,
 ) -> Result<(), Failure> {

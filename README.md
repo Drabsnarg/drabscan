@@ -128,10 +128,13 @@ Free up space suggests which projects to move away to free the room you name. It
 Not scanned lists what was left out.
 
 The Apps view (Windows) lists installed apps. Tick several, confirm, and each one's own uninstaller
-runs in turn. What happened is shown at once, and History keeps it, from `uninstall.log` beside the
+runs in turn. An entry that changed after it was listed is not run. What happened is shown at once, and History keeps it, from `uninstall.log` beside the
 saved scans.
 
 To update drabscan, run the newer setup over the installed one.
+
+A network drive is read 4 folders or files at a time, and a local drive 8, to leave room for
+others on the network. `drabscan scan --readers` changes that.
 
 ## Windows installer
 

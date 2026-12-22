@@ -316,7 +316,7 @@ pub fn scan(store: Store, scan: Scan, back: Back) {
             let request = Request {
                 path: &path,
                 recheck: false,
-                readers: 8,
+                readers: None,
                 replace: scan.replace,
                 cancel: Some(&scan.cancel),
             };

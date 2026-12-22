@@ -162,7 +162,11 @@ impl AppsView {
             ui.separator();
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 for app in chosen {
-                    ui.label(format!("• {}  {}", app.name, app.version));
+                    let by = match app.publisher.as_str() {
+                        "" => "no publisher given",
+                        publisher => publisher,
+                    };
+                    ui.label(format!("• {}  {}  ·  {by}", app.name, app.version));
                 }
             });
             if yes {

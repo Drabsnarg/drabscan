@@ -150,3 +150,17 @@ were not reviewed again.
 Not tried by hand: a real network drive, the setup screens, the window on a second screen size or
 scaling, macOS and Linux. Known: one very slow drive can delay thumbnails and previews of other
 files; exporting a whole large drive holds the list in memory while it is written.
+
+## 0.3.1 (branch `claude/drabscan-release`)
+
+Two failures from the pre-publish check were fixed. An app whose registry entry changed after it was
+listed is no longer run, and only a well-formed product code is handed to Windows Installer. The
+confirm list names each publisher. The installer build keeps this computer's folders out of the
+programs and fails if one is found (`scripts/check-built-paths.ps1`). A network drive is now read
+4 at a time instead of 8.
+
+`scripts/test.ps1` and `scripts/test-installer.ps1` passed in PowerShell 5.1 and 7, and fmt and
+clippy were clean. Not reviewed by a second session yet. Not tried: a real network drive.
+
+Not fixed (low): an unquoted command such as `C:\x\Foo.exe old\un.exe` runs `Foo.exe`, and an
+entry whose command starts with `""` gives an empty program name.

@@ -14,7 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub struct Request<'a> {
     pub path: &'a Path,
     pub recheck: bool,
-    pub readers: usize,
+    /// `None` picks a number that suits the drive.
+    pub readers: Option<usize>,
     /// Accept the result even if it looks like the drive went away.
     pub replace: bool,
     /// Set this to stop the scan.
@@ -127,7 +128,7 @@ fn attempt(
         changes: Some(&|| watcher.lock().unwrap().changed()),
         old: old.as_ref(),
         recheck: request.recheck,
-        readers: request.readers,
+        readers: readers_for(volumes.is_network(&root), request.readers),
         cancel: request.cancel,
         checkpoint: Some(&mut checkpoint),
         progress: Some(&mut progress),
@@ -214,4 +215,23 @@ pub fn drive_list(indexes: &[Index], volumes: &Volumes) -> Vec<DriveRow> {
             }
         })
         .collect()
+}
+
+/// How many folders or files are read at once when the person does not say.
+/// A network drive gets fewer, to leave room for everyone else using it.
+pub fn readers_for(network: bool, asked: Option<usize>) -> usize {
+    asked.unwrap_or(if network { 4 } else { 8 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::readers_for;
+
+    #[test]
+    fn a_network_drive_is_read_more_gently_unless_the_person_says_otherwise() {
+        assert_eq!(readers_for(false, None), 8);
+        assert_eq!(readers_for(true, None), 4);
+        assert_eq!(readers_for(true, Some(16)), 16);
+        assert_eq!(readers_for(false, Some(1)), 1);
+    }
 }
