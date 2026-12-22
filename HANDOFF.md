@@ -53,8 +53,7 @@ Known limits: with hundreds of folders of a like size the first ring shows the
 the saved index in pieces instead of whole. The installers must carry the
 licence notices of the libraries and of the fonts built into the window.
 
-Next: a review by a fresh session; then the Windows installer, which needs Inno
-Setup on the build PC.
+Next: a review by a fresh session.
 
 **Windows installer (branch `claude/drabscan-installer`):** `scripts/build-installer.ps1` builds
 `dist/drabscan-setup-<version>.exe` with Inno Setup 7.1.1. `scripts/test-installer.ps1` installs a
