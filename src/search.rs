@@ -10,8 +10,41 @@ pub struct Hit {
     pub path: Vec<u8>,
     /// `None` for a folder.
     pub size: Option<u64>,
-    /// Nanoseconds since 1970, or `NO_DATE`.
+    /// Nanoseconds since 1970, or `NO_DATE`. For a folder, the latest change
+    /// to a file in it, which only `Query::top` works out.
     pub modified: i64,
+    /// All that a folder holds, which only `Query::top` works out.
+    pub holds: Option<u64>,
+    /// The codec of a media file, and otherwise empty. Only `Query::top` fills it in.
+    pub codec: String,
+}
+
+/// The order `Query::top` gives its hits in. Folders always come first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Order {
+    #[default]
+    Largest,
+    Smallest,
+    Newest,
+    Oldest,
+    Name,
+    NameBack,
+}
+
+/// The first of the matches in an order, and how many there are in all.
+pub struct Top {
+    pub total: usize,
+    pub hits: Vec<Hit>,
+}
+
+/// A match without its path, so that millions of them can be put in order.
+struct Found<'a> {
+    file: bool,
+    size: u64,
+    modified: i64,
+    name: &'a [u8],
+    part: u32,
+    id: u32,
 }
 
 /// How long ago a file last changed.
@@ -63,10 +96,12 @@ pub struct Filter {
     pub extensions: Vec<String>,
     pub min_size: Option<u64>,
     pub max_size: Option<u64>,
-    pub age: Option<Age>,
-    pub codec: Option<Codec>,
-    /// Only what is inside this folder.
-    pub under: Option<Vec<u8>>,
+    /// Any of these will do, and none means any age.
+    pub ages: Vec<Age>,
+    /// Any of these will do, and none means any codec.
+    pub codecs: Vec<Codec>,
+    /// Only what is inside one of these folders.
+    pub under: Vec<Vec<u8>>,
     /// Only files that are in no project folder.
     pub loose: bool,
     /// Words that must be somewhere in the folder's path.
@@ -74,6 +109,8 @@ pub struct Filter {
     /// Words that must not be in the name.
     pub exclude: Vec<String>,
     pub only: Option<Only>,
+    /// Folders are wanted as well as files of the chosen types.
+    pub folders_too: bool,
     /// Capital and small letters must be as typed.
     pub match_case: bool,
     /// Each word must stand on its own, between spaces or punctuation.
@@ -86,7 +123,7 @@ impl Filter {
     /// Whether it asks for anything by itself. How words are matched does not.
     pub fn asks(&self) -> bool {
         self.files_only()
-            || self.under.is_some()
+            || !self.under.is_empty()
             || self.only.is_some()
             || !self.path_words.is_empty()
             || !self.exclude.is_empty()
@@ -94,11 +131,11 @@ impl Filter {
 
     /// Whether it asks something that only a file can answer.
     fn files_only(&self) -> bool {
-        !self.extensions.is_empty()
+        (!self.extensions.is_empty() && !self.folders_too)
             || self.min_size.is_some()
             || self.max_size.is_some()
-            || self.age.is_some()
-            || self.codec.is_some()
+            || !self.ages.is_empty()
+            || !self.codecs.is_empty()
             || self.loose
             || self.only == Some(Only::Files)
     }
@@ -130,11 +167,11 @@ impl Filter {
                 let newer = value.starts_with('<');
                 parse_days(value.trim_start_matches(['<', '>'])).map(|days| {
                     let (min, max) = if newer { (-1, days) } else { (days, i64::MAX) };
-                    self.age = Some(Age::Days { min, max });
+                    self.ages = vec![Age::Days { min, max }];
                 })
             }
             "codec" => {
-                self.codec = Some(Codec::Has(lower));
+                self.codecs = vec![Codec::Has(lower)];
                 Ok(())
             }
             "in" => {
@@ -244,36 +281,151 @@ impl Query {
         self.words.is_empty() && !self.filter.asks()
     }
 
+    /// Every match, folders of each scan before its files.
     pub fn run(&self, selection: &Selection) -> Vec<Hit> {
         let mut hits = Vec::new();
+        self.walk(selection, |found| {
+            let index = selection.parts[found.part as usize].index;
+            hits.push(if found.file {
+                let file = found.id as usize;
+                Hit {
+                    path: index.file_path(file),
+                    size: Some(found.size),
+                    modified: found.modified,
+                    holds: None,
+                    codec: String::new(),
+                }
+            } else {
+                Hit {
+                    path: index.dir_path(found.id),
+                    size: None,
+                    modified: NO_DATE,
+                    holds: None,
+                    codec: String::new(),
+                }
+            });
+        });
+        hits
+    }
+
+    /// The first `limit` matches in an order. Paths are only put together for
+    /// those, so that asking for everything stays quick on millions of files.
+    pub fn top(&self, selection: &Selection, order: Order, limit: usize) -> Top {
+        // What each folder holds, and the latest change in it.
+        let totals: Vec<Vec<(u64, i64)>> = selection.parts.iter().map(totals).collect();
+        let compare = |a: &Found, b: &Found| {
+            let by_name = || {
+                let a = a.name.iter().map(u8::to_ascii_lowercase);
+                a.cmp(b.name.iter().map(u8::to_ascii_lowercase))
+            };
+            let asked = match order {
+                Order::Largest => b.size.cmp(&a.size),
+                Order::Smallest => a.size.cmp(&b.size),
+                Order::Newest => b.modified.cmp(&a.modified),
+                Order::Oldest => a.modified.cmp(&b.modified),
+                Order::Name => by_name(),
+                Order::NameBack => by_name().reverse(),
+            };
+            a.file.cmp(&b.file).then(asked).then_with(|| (a.part, a.id).cmp(&(b.part, b.id)))
+        };
+        // Only twice the limit is ever held, however many match.
+        let keep = |all: &mut Vec<Found>| {
+            if all.len() > limit {
+                all.select_nth_unstable_by(limit, compare);
+                all.truncate(limit);
+            }
+        };
+        let (mut all, mut total) = (Vec::new(), 0);
+        self.walk(selection, |mut found| {
+            if !found.file {
+                (found.size, found.modified) = totals[found.part as usize][found.id as usize];
+            }
+            total += 1;
+            all.push(found);
+            if all.len() >= limit.saturating_mul(2).max(64) {
+                keep(&mut all);
+            }
+        });
+        keep(&mut all);
+        all.sort_unstable_by(compare);
+        let hits = all
+            .into_iter()
+            .map(|found| {
+                let index = selection.parts[found.part as usize].index;
+                let id = found.id as usize;
+                let (path, size, holds) = if found.file {
+                    (index.file_path(id), Some(found.size), None)
+                } else {
+                    (index.dir_path(found.id), None, Some(found.size))
+                };
+                let media = found.file && index.files.codec[id] != crate::index::codec::NOT_MEDIA;
+                let codec = if media { index.codec_label(id).to_string() } else { String::new() };
+                Hit { path, size, modified: found.modified, holds, codec }
+            })
+            .collect();
+        Top { total, hits }
+    }
+
+    fn walk<'a>(&self, selection: &Selection<'a>, mut take: impl FnMut(Found<'a>)) {
         if self.problem.is_some() {
-            return hits;
+            return;
         }
         let mut buffer = Vec::new();
         // Two scans can each hold the same folder; it is still one folder.
         let mut folders = HashSet::new();
-        let under = self.filter.under.as_deref().map(key);
-        for part in &selection.parts {
-            let index = part.index;
+        // Only scans that overlap can hold the same folder twice.
+        let overlaps: Vec<bool> = selection
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(at, part)| {
+                let root = key(&part.index.root);
+                selection.parts.iter().enumerate().any(|(other, p)| {
+                    let theirs = key(&p.index.root);
+                    other != at && (is_inside(&root, &theirs) || is_inside(&theirs, &root))
+                })
+            })
+            .collect();
+        let under: Vec<_> = self.filter.under.iter().map(|u| key(u)).collect();
+        for (at, part) in selection.parts.iter().enumerate() {
+            let index: &'a Index = part.index;
             // Worked out once for each folder, not for each file in it.
             let allowed: Vec<bool> = (0..index.dirs.len() as u32)
-                .map(|id| part.has_dir(id) && self.folder_allows(index, id, under.as_deref()))
+                .map(|id| part.has_dir(id) && self.folder_allows(index, id, &under))
                 .collect();
             if !self.filter.files_only() {
                 for (id, dir) in index.dirs.iter().enumerate() {
                     let id = id as u32;
                     // A folder scanned by itself has its name in the scan around it.
-                    let name = if id == part.base { part.own_name() } else { Some(&*dir.name) };
-                    let Some(name) = name.filter(|_| allowed[id as usize]) else { continue };
-                    let path = index.dir_path(id);
-                    // A folder is not inside itself.
-                    if under.as_deref().is_some_and(|u| key(&path) == u) {
+                    let own = (id == part.base).then(|| part.own_name()).flatten();
+                    let name: &[u8] = if id == part.base {
+                        match own {
+                            // Borrowed from the part, so the index's own name is found.
+                            Some(_) => &index.dirs[id as usize].name,
+                            None => continue,
+                        }
+                    } else {
+                        &dir.name
+                    };
+                    let shown = own.unwrap_or(name);
+                    if !allowed[id as usize] {
                         continue;
                     }
-                    if self.matches_either(name, || path.clone(), &mut buffer)
-                        && folders.insert(path.clone())
+                    // A folder is not inside itself.
+                    if !under.is_empty() && under.iter().any(|u| key(&index.dir_path(id)) == *u) {
+                        continue;
+                    }
+                    if self.matches_either(shown, || index.dir_path(id), &mut buffer)
+                        && (!overlaps[at] || folders.insert(index.dir_path(id)))
                     {
-                        hits.push(Hit { path, size: None, modified: NO_DATE });
+                        take(Found {
+                            file: false,
+                            size: 0,
+                            modified: NO_DATE,
+                            name,
+                            part: at as u32,
+                            id,
+                        });
                     }
                 }
             }
@@ -286,38 +438,42 @@ impl Query {
                     && self.file_allows(part, file, &codecs)
                     && self.matches_file(index, file, &mut buffer)
                 {
-                    hits.push(Hit {
-                        path: index.file_path(file),
-                        size: Some(index.files.size[file]),
+                    take(Found {
+                        file: true,
+                        size: index.files.size[file],
                         modified: index.files.modified[file],
+                        name: index.file_name(file),
+                        part: at as u32,
+                        id: file as u32,
                     });
                 }
             }
         }
-        hits
     }
 
-    fn folder_allows(&self, index: &Index, dir: u32, under: Option<&[u8]>) -> bool {
-        if under.is_none() && self.filter.path_words.is_empty() {
+    fn folder_allows(&self, index: &Index, dir: u32, under: &[Vec<u8>]) -> bool {
+        if under.is_empty() && self.filter.path_words.is_empty() {
             return true;
         }
         let path = index.dir_path(dir);
         let words = String::from_utf8_lossy(&path).to_lowercase();
-        under.is_none_or(|u| is_inside(&key(&path), u))
+        (under.is_empty() || under.iter().any(|u| is_inside(&key(&path), u)))
             && self.filter.path_words.iter().all(|w| words.contains(w.as_str()))
     }
 
     /// Which of this index's codec numbers are asked for.
     fn codecs(&self, index: &Index) -> Vec<bool> {
-        let Some(wanted) = &self.filter.codec else { return Vec::new() };
+        if self.filter.codecs.is_empty() {
+            return Vec::new();
+        }
         let known = crate::index::codec::FIXED.len() + index.codecs.len();
         (0..known as u16)
             .map(|number| {
                 let name = index.codec_name(number);
-                match wanted {
+                self.filter.codecs.iter().any(|wanted| match wanted {
                     Codec::Is(whole) => name == whole,
                     Codec::Has(part) => name.to_lowercase().contains(part.as_str()),
-                }
+                })
             })
             .collect()
     }
@@ -328,19 +484,22 @@ impl Query {
         let size = files.size[file];
         if filter.min_size.is_some_and(|least| size < least)
             || filter.max_size.is_some_and(|most| size > most)
-            || (filter.codec.is_some() && !codecs[files.codec[file] as usize])
+            || (!filter.codecs.is_empty() && !codecs[files.codec[file] as usize])
             || (filter.loose && !part.is_top(files.dir[file]))
         {
             return false;
         }
-        if let Some(age) = filter.age {
+        if !filter.ages.is_empty() {
             let days = date(files.modified[file])
                 .map(|d| (self.now - d).div_euclid(DAY))
                 .filter(|days| *days >= -1);
-            match (age, days) {
-                (Age::NoDate, None) => {}
-                (Age::Days { min, max }, Some(days)) if days >= min && days < max => {}
-                _ => return false,
+            let fits = |age: &Age| match (*age, days) {
+                (Age::NoDate, None) => true,
+                (Age::Days { min, max }, Some(days)) => days >= min && days < max,
+                _ => false,
+            };
+            if !filter.ages.iter().any(fits) {
+                return false;
             }
         }
         if !filter.extensions.is_empty() {
@@ -403,6 +562,25 @@ impl Query {
             None => self.words.iter().all(|word| has(word)),
         }
     }
+}
+
+/// What each folder of a part holds and the latest change in it, by folder.
+fn totals(part: &Part) -> Vec<(u64, i64)> {
+    let index = part.index;
+    let mut totals = vec![(0u64, NO_DATE); index.dirs.len()];
+    for file in part.files() {
+        let total = &mut totals[index.files.dir[file] as usize];
+        total.0 = total.0.saturating_add(index.files.size[file]);
+        total.1 = total.1.max(index.files.modified[file]);
+    }
+    // Parents come before their children, so one pass backwards adds them up.
+    for id in (1..index.dirs.len()).rev() {
+        let (size, modified) = totals[id];
+        let parent = &mut totals[index.dirs[id].parent as usize];
+        parent.0 = parent.0.saturating_add(size);
+        parent.1 = parent.1.max(modified);
+    }
+    totals
 }
 
 fn contains(name: &[u8], word: &[u8]) -> bool {

@@ -2,7 +2,7 @@
 
 use drabscan::index::{Builder, Index, NewFile};
 use drabscan::report::{self, Selection};
-use drabscan::search::{Age, Codec, Filter, Only, Query};
+use drabscan::search::{Age, Codec, Filter, Only, Order, Query};
 
 const DAY: i64 = 86_400;
 const NOW: i64 = 1_790_000_000;
@@ -61,7 +61,7 @@ fn words_can_be_left_out_quoted_or_asked_of_the_folder() {
 
 #[test]
 fn a_folder_limits_the_answer_to_what_is_inside_it() {
-    let filter = Filter { under: Some(b"/data/Harbor Film".to_vec()), ..Filter::default() };
+    let filter = Filter { under: vec![b"/data/Harbor Film".to_vec()], ..Filter::default() };
     assert_eq!(names(filter.clone(), ""), ["proxy", "take1.mov", "take1_proxy.mp4"]);
     assert_eq!(names(filter, "codec:h.264"), ["take1_proxy.mp4"]);
     let loose = Filter { loose: true, ..Filter::default() };
@@ -84,12 +84,12 @@ fn a_row_of_a_breakdown_lists_exactly_its_files() {
     };
     for row in report::by_codec(&whole) {
         let codec = Some(Codec::Is(row.name.clone()));
-        check(Filter { codec, only: Some(Only::Files), ..Filter::default() }, &row);
+        check(Filter { codecs: codec.into_iter().collect(), only: Some(Only::Files), ..Filter::default() }, &row);
     }
     for row in report::by_age(&whole, NOW).iter().filter(|r| r.files > 0) {
         let age = Age::of_row(&row.name);
         assert!(age.is_some(), "{}", row.name);
-        check(Filter { age, ..Filter::default() }, row);
+        check(Filter { ages: age.into_iter().collect(), ..Filter::default() }, row);
     }
 }
 
@@ -122,4 +122,47 @@ fn a_typed_type_wins_over_the_types_already_chosen() {
 fn a_pattern_still_fits_names_when_folders_are_searched_too() {
     let path = Filter { match_path: true, ..Filter::default() };
     assert_eq!(names(path, "take1*"), ["take1.mov", "take1_proxy.mp4"]);
+}
+
+#[test]
+fn asking_for_nothing_lists_everything_folders_first() {
+    let index = index();
+    let query = Query::filtered("", Filter::default(), NOW);
+    let top = query.top(&Selection::whole(&index), Order::Largest, 100);
+    assert_eq!(top.total, 7);
+    let first = &top.hits[0];
+    assert_eq!(first.size, None);
+    assert_eq!(first.holds, Some(5_200_000_000));
+    assert!(first.path.ends_with(b"Harbor Film"));
+    assert_eq!(top.hits.iter().filter(|h| h.size.is_none()).count(), 3);
+}
+
+#[test]
+fn a_limit_keeps_the_first_in_order_and_still_counts_all() {
+    let index = index();
+    let filter = Filter { only: Some(Only::Files), ..Filter::default() };
+    let query = Query::filtered("", filter, NOW);
+    let top = query.top(&Selection::whole(&index), Order::Smallest, 2);
+    assert_eq!(top.total, 4);
+    let sizes: Vec<_> = top.hits.iter().map(|h| h.size).collect();
+    assert_eq!(sizes, [Some(1), Some(200_000_000)]);
+}
+
+#[test]
+fn several_choices_of_one_filter_are_any_of_them() {
+    let filter = Filter {
+        codecs: vec![Codec::Is("ProRes 422".into()), Codec::Is("H.264".into())],
+        ages: vec![Age::Days { min: -1, max: 30 }, Age::Days { min: 365, max: 730 }],
+        ..Filter::default()
+    };
+    assert_eq!(names(filter, ""), ["promo.MP4", "take1.mov", "take1_proxy.mp4"]);
+    let under = vec![b"/data/Market".to_vec(), b"/data/Harbor Film/proxy".to_vec()];
+    let filter = Filter { under, ..Filter::default() };
+    assert_eq!(names(filter, ""), ["promo.MP4", "take1_proxy.mp4"]);
+}
+
+#[test]
+fn folders_can_be_asked_for_beside_types_of_file() {
+    let filter = Filter { extensions: vec!["mov".into()], folders_too: true, ..Filter::default() };
+    assert_eq!(names(filter, ""), ["Harbor Film", "Market", "proxy", "take1.mov"]);
 }
