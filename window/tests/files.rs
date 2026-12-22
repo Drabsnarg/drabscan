@@ -68,13 +68,17 @@ fn a_codec_project_or_age_row_leads_to_its_files() {
     window.get_by_label("Clear filters").click();
     window.run_steps(3);
     settle(&mut window);
-    assert_eq!(window.state().found(), 0);
+    // With nothing asked for, everything is listed: four files and two folders.
+    assert_eq!(window.state().found(), 6);
 }
 
 #[test]
 fn filter_boxes_narrow_the_list_without_any_words() {
     let (_keep, mut window) = scanned();
     window.state_mut().show(Tab::Find);
+    window.run_steps(3);
+    assert!(window.query_by_label("Type").is_none(), "the boxes wait behind Advanced");
+    window.get_by_label("Advanced").click();
     window.run_steps(3);
     window.get_by_label("Type").focus();
     window.run_steps(2);
@@ -125,14 +129,15 @@ fn a_kind_button_and_saved_filters_need_no_typing() {
     window.run_steps(3);
     click(&mut window, "Video");
     assert_eq!(window.state().found(), 3);
+    click(&mut window, "Advanced");
     window.get_by_label("Save as").focus();
     window.run_steps(2);
     window.get_by_label("Save as").type_text("Footage");
     window.run_steps(2);
     click(&mut window, "Save these filters");
     click(&mut window, "Clear filters");
-    assert_eq!(window.state().found(), 0);
-    click(&mut window, "Footage");
+    assert_eq!(window.state().found(), 6);
+    click(&mut window, "Saved: Footage");
     assert_eq!(window.state().found(), 3);
 
     let store = Store { folder: keep.path().join("data") };
@@ -142,5 +147,22 @@ fn a_kind_button_and_saved_filters_need_no_typing() {
     settle(&mut again);
     again.state_mut().show(Tab::Find);
     again.run_steps(3);
-    again.get_by_label("Footage");
+    again.get_by_label("Saved: Footage");
+}
+
+#[test]
+fn kind_buttons_can_be_pressed_together() {
+    let (_keep, mut window) = scanned();
+    window.state_mut().set_view(View::Files);
+    window.state_mut().show(Tab::Find);
+    window.run_steps(3);
+    for (button, found) in
+        [("Video", 3), ("Documents", 4), ("Folders", 6), ("Video", 3), ("Everything", 6)]
+    {
+        // The view switcher at the top has a "Folders" of its own.
+        window.get_all_by_label(button).last().unwrap().click();
+        window.run_steps(3);
+        settle(&mut window);
+        assert_eq!(window.state().found(), found, "after {button}");
+    }
 }

@@ -8,7 +8,7 @@ use drabscan::log::Log;
 use drabscan::map::Map;
 use drabscan::report::{self, Gaps, Row, Selection};
 use drabscan::scan::Progress;
-use drabscan::search::{Filter, Hit, Query};
+use drabscan::search::{Filter, Hit, Order, Query, Top};
 use drabscan::text::{self, age, count, number, printable, size};
 use drabscan::volumes::Volumes;
 use eframe::egui;
@@ -19,7 +19,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, Sender};
 
 /// The most search results put on screen. Saving the list writes all of them.
-pub const SHOWN: usize = 2000;
+pub const SHOWN: usize = 10_000;
 
 /// All that the window shows, worked out once from the saved scans.
 pub struct Data {
@@ -34,21 +34,12 @@ pub struct Data {
     pub problems: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Sort {
-    #[default]
-    Largest,
-    Newest,
-    Oldest,
-    Name,
-}
-
 /// Everything that decides what a search answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Criteria {
     pub text: String,
     pub filter: Filter,
-    pub sort: Sort,
+    pub sort: Order,
 }
 
 pub struct Found {
@@ -134,33 +125,16 @@ fn read(store: &Store) -> Data {
     }
 }
 
-/// Folders first, then files in the order asked for.
-fn matches(scans: &[Index], criteria: &Criteria) -> (Vec<Hit>, Option<String>) {
+/// The first `limit` of what matches, folders first, and how many there are.
+fn matches(scans: &[Index], criteria: &Criteria, limit: usize) -> (Top, Option<String>) {
     let query = Query::filtered(&criteria.text, criteria.filter.clone(), text::now());
-    let mut hits = if query.is_empty() { Vec::new() } else { query.run(&Selection::all(scans)) };
-    let name = |h: &Hit| {
-        let cut = h.path.iter().rposition(|&b| b == b'/' || b == b'\\').map_or(0, |at| at + 1);
-        h.path[cut..].to_ascii_lowercase()
-    };
-    hits.sort_by(|a, b| {
-        let folders_first = a.size.is_some().cmp(&b.size.is_some());
-        let asked = match criteria.sort {
-            Sort::Largest => b.size.cmp(&a.size),
-            Sort::Newest => b.modified.cmp(&a.modified),
-            Sort::Oldest => a.modified.cmp(&b.modified),
-            Sort::Name => name(a).cmp(&name(b)),
-        };
-        folders_first.then(asked).then_with(|| a.path.cmp(&b.path))
-    });
-    (hits, query.problem().map(str::to_string))
+    let top = query.top(&Selection::all(scans), criteria.sort, limit);
+    (top, query.problem().map(str::to_string))
 }
 
 pub fn find(scans: Arc<Vec<Index>>, criteria: Criteria, back: Back) {
     std::thread::spawn(move || {
-        let (mut hits, problem) = matches(&scans, &criteria);
-        let total = hits.len();
-        hits.truncate(SHOWN);
-        hits.shrink_to_fit();
+        let (Top { total, hits }, problem) = matches(&scans, &criteria, SHOWN);
         back.send(Message::Found(Box::new(Found { criteria, problem, total, hits })));
     });
 }
@@ -225,18 +199,87 @@ pub enum Export {
     Search(Arc<Vec<Index>>, Box<Criteria>),
 }
 
-pub const HEADERS: [&str; 4] = ["Name", "Path", "Bytes", "Details"];
+pub const HEADERS: [&str; 5] = ["Name", "Path", "Bytes", "Modified", "Details"];
 
-pub fn save(export: Export, to: PathBuf, back: Back) {
+/// A drive as its own label and letter say it, such as `Media (E:\)`.
+fn drive_name(root: &[u8]) -> String {
+    let path = printable(root);
+    match volume_label(&path) {
+        Some(label) => format!("{label} ({path})"),
+        None => path,
+    }
+}
+
+#[cfg(windows)]
+fn volume_label(root: &str) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;
+    // Only a whole drive has a label.
+    if root.len() != 3 || !root.ends_with(":\\") {
+        return None;
+    }
+    let root: Vec<u16> = root.encode_utf16().chain([0]).collect();
+    let mut name = [0u16; 64];
+    let none = std::ptr::null_mut();
+    // SAFETY: the root ends in zero and the buffer is as long as is said.
+    let got = unsafe {
+        GetVolumeInformationW(
+            root.as_ptr(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+            none,
+            none,
+            none,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let end = name.iter().position(|&c| c == 0).unwrap_or(0);
+    (got != 0 && end > 0).then(|| String::from_utf16_lossy(&name[..end]))
+}
+
+#[cfg(not(windows))]
+fn volume_label(_: &str) -> Option<String> {
+    None
+}
+
+/// The name offered for a saved list: which places, and when.
+pub fn file_name(places: &[Vec<u8>], now: i64) -> String {
+    let short = |place: &Vec<u8>| {
+        let words = printable(place);
+        let parts: Vec<_> =
+            words.split(|c: char| r#"\/:*?"<>|"#.contains(c)).filter(|p| !p.is_empty()).collect();
+        parts.join(" ")
+    };
+    let mut places = places.iter().map(short).collect::<Vec<_>>().join("+");
+    if places.is_empty() || places.chars().count() > 60 {
+        places = "all drives".into();
+    }
+    let when = crate::when::local(now).replace(':', "");
+    format!("drabscan {places} {when}.csv")
+}
+
+/// Saves the list under two lines that say what it is of and when.
+pub fn save(export: Export, places: Vec<Vec<u8>>, to: PathBuf, back: Back) {
     std::thread::spawn(move || {
         let rows = match export {
             Export::Rows(rows) => rows,
             Export::Search(scans, criteria) => {
                 let now = text::now();
-                matches(&scans, &criteria).0.iter().map(|hit| hit_cells(hit, now)).collect()
+                matches(&scans, &criteria, usize::MAX)
+                    .0
+                    .hits
+                    .iter()
+                    .map(|hit| hit_cells(hit, now))
+                    .collect()
             }
         };
-        let text = drabscan::export::csv(&HEADERS, rows);
+        let drives = places.iter().map(|p| drive_name(p)).collect::<Vec<_>>().join("; ");
+        let head = [
+            vec!["Saved".to_string(), crate::when::local(text::now())],
+            Vec::new(),
+            HEADERS.map(str::to_string).to_vec(),
+        ];
+        let text = drabscan::export::csv(&["Drive", &drives], head.into_iter().chain(rows));
         let saved = drabscan::export::save_new(&to, &text);
         back.send(Message::Saved(saved.map_err(|e| format!("Could not save the list: {e}"))));
     });
@@ -245,8 +288,8 @@ pub fn save(export: Export, to: PathBuf, back: Back) {
 fn hit_cells(hit: &Hit, now: i64) -> Vec<String> {
     let path = printable(&hit.path);
     let name = path.rsplit(['/', '\\']).next().unwrap_or_default().to_string();
-    let bytes = hit.size.map_or(String::new(), |s| s.to_string());
-    vec![name, path, bytes, hit_details(hit, now)]
+    let bytes = hit.size.or(hit.holds).map_or(String::new(), |s| s.to_string());
+    vec![name, path, bytes, crate::when::file(hit.modified), hit_details(hit, now)]
 }
 
 pub fn hit_details(hit: &Hit, now: i64) -> String {
@@ -300,5 +343,16 @@ pub fn progress_words(progress: &Progress) -> String {
         Progress::ReadingCodecs { done, total } => {
             format!("Reading codecs: {} of {}", number(done as u64), number(total as u64))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_saved_list_is_named_for_its_drives_and_the_time() {
+        let name = super::file_name(&[b"E:\\".to_vec(), b"T:\\Media".to_vec()], 0);
+        assert!(name.starts_with("drabscan E+T Media 19"), "{name}");
+        assert!(name.ends_with(".csv") && !name.contains(':'), "{name}");
+        assert!(super::file_name(&[], 0).starts_with("drabscan all drives "));
     }
 }

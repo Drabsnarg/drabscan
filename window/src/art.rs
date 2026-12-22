@@ -1,0 +1,338 @@
+//! Icons, thumbnails and the start of text files, fetched on a thread of their
+//! own so that a slow drive never holds up the window. Files are only ever read,
+//! never run, and one stored online only is left alone.
+
+use eframe::egui;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex};
+
+/// Something to be fetched.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Want {
+    /// The system's icon for a kind of file. Nothing on any drive is read.
+    Kind { extension: String, folder: bool },
+    /// The icon a program or shortcut carries in itself.
+    Own(PathBuf),
+    /// A small picture of what a file holds, `side` pixels wide at most.
+    Picture(PathBuf, u32),
+    /// The first lines of a text file.
+    Text(PathBuf),
+}
+
+pub struct Pixels {
+    pub width: usize,
+    pub height: usize,
+    /// Red, green, blue and alpha, already multiplied by alpha.
+    pub rgba: Vec<u8>,
+}
+
+enum Got {
+    Picture(Option<Pixels>),
+    Text(Option<String>),
+}
+
+enum Held {
+    Waiting,
+    Picture(Option<egui::TextureHandle>),
+    Text(Option<String>),
+}
+
+/// The newest requests are served first: they are what is on screen now.
+type Queue = Arc<(Mutex<Vec<Want>>, Condvar)>;
+
+pub struct Art {
+    queue: Queue,
+    answers: Receiver<(Want, Got)>,
+    held: HashMap<Want, Held>,
+}
+
+/// Requests older than this many are dropped; they have scrolled away.
+const WAITING: usize = 300;
+/// How many answers are kept before starting over.
+const KEPT: usize = 800;
+const TEXT_BYTES: usize = 6000;
+
+impl Art {
+    pub fn new(ctx: egui::Context) -> Art {
+        let queue: Queue = Arc::default();
+        let (send, answers) = channel();
+        let mine = queue.clone();
+        std::thread::spawn(move || work(&mine, &send, &ctx));
+        Art { queue, answers, held: HashMap::new() }
+    }
+
+    /// Takes in what has arrived since the last frame.
+    pub fn receive(&mut self, ctx: &egui::Context) {
+        while let Ok((want, got)) = self.answers.try_recv() {
+            let held = match got {
+                Got::Text(text) => Held::Text(text),
+                Got::Picture(pixels) => Held::Picture(pixels.map(|p| {
+                    let image =
+                        egui::ColorImage::from_rgba_premultiplied([p.width, p.height], &p.rgba);
+                    ctx.load_texture("art", image, egui::TextureOptions::LINEAR)
+                })),
+            };
+            self.held.insert(want, held);
+        }
+    }
+
+    fn ask(&mut self, want: &Want) {
+        if self.held.contains_key(want) {
+            return;
+        }
+        if self.held.len() >= KEPT {
+            self.held.clear();
+        }
+        self.held.insert(want.clone(), Held::Waiting);
+        let (list, bell) = &*self.queue;
+        let mut list = list.lock().unwrap_or_else(|e| e.into_inner());
+        list.push(want.clone());
+        if list.len() > WAITING {
+            let dropped = list.remove(0);
+            self.held.remove(&dropped);
+        }
+        bell.notify_one();
+    }
+
+    /// The picture, if it has come. Asks for it if nobody has.
+    pub fn picture(&mut self, want: &Want) -> Option<egui::TextureHandle> {
+        self.ask(want);
+        match self.held.get(want) {
+            Some(Held::Picture(texture)) => texture.clone(),
+            _ => None,
+        }
+    }
+
+    pub fn text(&mut self, want: &Want) -> Option<String> {
+        self.ask(want);
+        match self.held.get(want) {
+            Some(Held::Text(text)) => text.clone(),
+            _ => None,
+        }
+    }
+}
+
+fn work(queue: &Queue, send: &Sender<(Want, Got)>, ctx: &egui::Context) {
+    system::start();
+    loop {
+        let want = {
+            let (list, bell) = &**queue;
+            let mut list = list.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                match list.pop() {
+                    Some(want) => break want,
+                    None => list = bell.wait(list).unwrap_or_else(|e| e.into_inner()),
+                }
+            }
+        };
+        let got = match &want {
+            Want::Kind { extension, folder } => Got::Picture(system::kind(extension, *folder)),
+            Want::Own(path) => Got::Picture(system::own(path)),
+            Want::Picture(path, side) => Got::Picture(system::picture(path, *side)),
+            Want::Text(path) => Got::Text(beginning(path)),
+        };
+        if send.send((want, got)).is_err() {
+            return;
+        }
+        ctx.request_repaint();
+    }
+}
+
+/// The first part of a file, if it reads as text.
+fn beginning(path: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    if system::online_only(path) || !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let file = std::fs::File::open(path).ok()?;
+    file.take(TEXT_BYTES as u64).read_to_end(&mut bytes).ok()?;
+    if bytes.contains(&0) {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg(windows)]
+mod system {
+    use super::Pixels;
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::MetadataExt;
+    use std::path::Path;
+    use windows::Win32::Foundation::SIZE;
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC,
+        GetDIBits, GetObjectW, HBITMAP, ReleaseDC,
+    };
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
+    use windows::Win32::UI::Shell::{
+        IShellItemImageFactory, SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_SYSICONINDEX,
+        SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetImageList, SHIL_EXTRALARGE, SIIGBF_ICONONLY,
+        SIIGBF_THUMBNAILONLY,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
+    use windows::core::PCWSTR;
+
+    pub fn start() {
+        // SAFETY: called once, first, on a thread that only does this work.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+    }
+
+    fn wide(path: &Path) -> Vec<u16> {
+        path.as_os_str().encode_wide().chain([0]).collect()
+    }
+
+    /// Reading such a file would download it.
+    pub fn online_only(path: &Path) -> bool {
+        const OFFLINE: u32 = 0x1000;
+        const RECALL: u32 = 0x0004_0000 | 0x0040_0000;
+        std::fs::metadata(path).is_ok_and(|m| m.file_attributes() & (OFFLINE | RECALL) != 0)
+    }
+
+    pub fn kind(extension: &str, folder: bool) -> Option<Pixels> {
+        let name = if folder { "folder".into() } else { format!("file.{extension}") };
+        let name = wide(Path::new(&name));
+        let attributes = if folder { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
+        let mut info = SHFILEINFOW::default();
+        // SAFETY: the name ends in zero and `info` is the size that is given.
+        unsafe {
+            let found = SHGetFileInfoW(
+                PCWSTR(name.as_ptr()),
+                attributes,
+                Some(&mut info),
+                size_of::<SHFILEINFOW>() as u32,
+                SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES,
+            );
+            if found == 0 {
+                return None;
+            }
+            let list: IImageList = SHGetImageList(SHIL_EXTRALARGE as i32).ok()?;
+            let icon = list.GetIcon(info.iIcon, ILD_TRANSPARENT.0).ok()?;
+            let pixels = from_icon(icon);
+            let _ = DestroyIcon(icon);
+            pixels
+        }
+    }
+
+    pub fn own(path: &Path) -> Option<Pixels> {
+        if online_only(path) {
+            return None;
+        }
+        image(path, 48, false)
+    }
+
+    pub fn picture(path: &Path, side: u32) -> Option<Pixels> {
+        if online_only(path) {
+            return None;
+        }
+        image(path, side, true)
+    }
+
+    fn image(path: &Path, side: u32, thumbnail: bool) -> Option<Pixels> {
+        let name = wide(path);
+        let flags = if thumbnail { SIIGBF_THUMBNAILONLY } else { SIIGBF_ICONONLY };
+        // SAFETY: the name ends in zero, and the bitmap is freed once copied.
+        unsafe {
+            let item: IShellItemImageFactory =
+                SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None).ok()?;
+            let side = side as i32;
+            let bitmap = item.GetImage(SIZE { cx: side, cy: side }, flags).ok()?;
+            let pixels = from_bitmap(bitmap);
+            let _ = DeleteObject(bitmap.into());
+            pixels
+        }
+    }
+
+    unsafe fn from_icon(icon: HICON) -> Option<Pixels> {
+        let mut info = ICONINFO::default();
+        // SAFETY: the two bitmaps this hands out are freed below.
+        unsafe {
+            GetIconInfo(icon, &mut info).ok()?;
+            let pixels = from_bitmap(info.hbmColor);
+            let _ = DeleteObject(info.hbmColor.into());
+            let _ = DeleteObject(info.hbmMask.into());
+            pixels
+        }
+    }
+
+    unsafe fn from_bitmap(bitmap: HBITMAP) -> Option<Pixels> {
+        let mut about = BITMAP::default();
+        // SAFETY: each struct is the size that is given, and the buffer holds
+        // every row that is asked for.
+        unsafe {
+            let read = GetObjectW(
+                bitmap.into(),
+                size_of::<BITMAP>() as i32,
+                Some((&raw mut about).cast::<c_void>()),
+            );
+            let (width, height) = (about.bmWidth, about.bmHeight.abs());
+            if read == 0 || !(1..=2048).contains(&width) || !(1..=2048).contains(&height) {
+                return None;
+            }
+            let mut wanted = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    // Negative asks for the top row first.
+                    biHeight: -height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut rgba = vec![0u8; (width * height * 4) as usize];
+            let screen = GetDC(None);
+            let rows = GetDIBits(
+                screen,
+                bitmap,
+                0,
+                height as u32,
+                Some(rgba.as_mut_ptr().cast()),
+                &mut wanted,
+                DIB_RGB_COLORS,
+            );
+            ReleaseDC(None, screen);
+            if rows == 0 {
+                return None;
+            }
+            let no_alpha = rgba.chunks_exact(4).all(|p| p[3] == 0);
+            for p in rgba.chunks_exact_mut(4) {
+                p.swap(0, 2);
+                if no_alpha {
+                    p[3] = 255;
+                }
+            }
+            Some(Pixels { width: width as usize, height: height as usize, rgba })
+        }
+    }
+}
+
+/// Elsewhere the window draws its own simple icons, and shows text only.
+#[cfg(not(windows))]
+mod system {
+    use super::Pixels;
+    use std::path::Path;
+
+    pub fn start() {}
+    pub fn online_only(_: &Path) -> bool {
+        false
+    }
+    pub fn kind(_: &str, _: bool) -> Option<Pixels> {
+        None
+    }
+    pub fn own(_: &Path) -> Option<Pixels> {
+        None
+    }
+    pub fn picture(_: &Path, _: u32) -> Option<Pixels> {
+        None
+    }
+}

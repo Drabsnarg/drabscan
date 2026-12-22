@@ -4,8 +4,14 @@
 pub mod app;
 pub mod apps;
 mod appsview;
+mod art;
+mod browse;
+mod history;
 pub mod icon;
 pub mod open;
 mod ring;
 mod saved;
+mod scanfx;
+mod theme;
+mod when;
 mod work;

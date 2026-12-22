@@ -1,9 +1,13 @@
 //! The Apps view: tick apps, say yes once, and watch them go.
 
-use crate::app::{AMBER, Action, App, DIM};
+use crate::app::{Action, App};
 use crate::apps::{Control, How, InstalledApp, Outcome};
+use crate::art::{Art, Want};
+use crate::history::{self, Entry};
+use crate::theme::{CARD, DIM, LAMP, LIVE};
+use crate::when;
 use drabscan::text::{count, size};
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, CornerRadius, RichText, Ui, vec2};
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -32,6 +36,10 @@ pub(crate) struct AppsView {
     confirm: Option<Vec<InstalledApp>>,
     pub running: Option<Running>,
     results: Vec<String>,
+    /// The history is showing instead of the installed apps.
+    pub past: bool,
+    /// What the log says, newest first.
+    pub history: Vec<Entry>,
 }
 
 pub(crate) struct Running {
@@ -88,7 +96,56 @@ impl AppsView {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+    pub fn read_history(&mut self, log: &std::path::Path) {
+        self.history = history::read(log);
+    }
+
+    fn past_runs(&self, ui: &mut Ui) {
+        if self.history.is_empty() {
+            ui.label("Nothing has been uninstalled from here yet.");
+            return;
+        }
+        let area = egui::ScrollArea::vertical().id_salt("history").auto_shrink(false);
+        area.show_rows(ui, 22.0, self.history.len(), |ui, rows| {
+            for entry in &self.history[rows] {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(when::local(entry.when)).monospace().color(DIM));
+                    let (mark, colour) = if entry.removed() { ("OK", LIVE) } else { ("!", LAMP) };
+                    ui.label(RichText::new(mark).color(colour).strong());
+                    ui.label(&entry.app);
+                    ui.label(RichText::new(&entry.result).color(colour));
+                });
+            }
+        });
+    }
+
+    /// What the run that just ended did, until it is dismissed.
+    fn last_run(&mut self, ui: &mut Ui) {
+        if self.results.is_empty() {
+            return;
+        }
+        let mut dismissed = false;
+        egui::Frame::new().fill(CARD).corner_radius(CornerRadius::same(8)).inner_margin(10).show(
+            ui,
+            |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.heading("What just happened");
+                    dismissed = ui.button("Dismiss").clicked();
+                });
+                egui::ScrollArea::vertical().id_salt("last run").max_height(140.0).show(ui, |ui| {
+                    for line in &self.results {
+                        ui.label(line);
+                    }
+                });
+            },
+        );
+        if dismissed {
+            self.results.clear();
+        }
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, art: &mut Art, actions: &mut Vec<Action>) {
         if let Some(running) = &self.running {
             self.progress(ui, running);
             return;
@@ -99,7 +156,7 @@ impl AppsView {
             let (mut yes, mut no) = (false, false);
             ui.horizontal(|ui| {
                 let words = format!("Yes, uninstall these {}", chosen.len());
-                yes = ui.button(RichText::new(words).color(AMBER)).clicked();
+                yes = ui.button(RichText::new(words).color(LIVE)).clicked();
                 no = ui.button("Cancel").clicked();
             });
             ui.separator();
@@ -118,6 +175,16 @@ impl AppsView {
         }
         if self.list.is_none() {
             ui.label("Reading the installed apps…");
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.past, false, "Installed apps");
+            let words = format!("History ({})", self.history.len());
+            ui.selectable_value(&mut self.past, true, words);
+        });
+        self.last_run(ui);
+        if self.past {
+            self.past_runs(ui);
             return;
         }
         ui.horizontal_wrapped(|ui| {
@@ -141,9 +208,6 @@ impl AppsView {
                 self.ticked.clear();
             }
         });
-        for line in self.results.iter().rev().take(8).rev() {
-            ui.label(line);
-        }
         ui.separator();
         let shown = self.shown();
         let total: u64 = shown.iter().filter_map(|a| a.size).sum();
@@ -152,9 +216,16 @@ impl AppsView {
         ui.label(RichText::new(words).color(DIM));
         let ticked = &mut self.ticked;
         let area = egui::ScrollArea::vertical().auto_shrink(false);
-        area.show_rows(ui, 24.0, shown.len(), |ui, rows| {
+        area.show_rows(ui, 26.0, shown.len(), |ui, rows| {
             for app in &shown[rows] {
                 ui.horizontal(|ui| {
+                    let (spot, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
+                    let own = (!app.icon.is_empty()).then(|| Want::Own(app.icon.clone().into()));
+                    let plain = Want::Kind { extension: "exe".into(), folder: false };
+                    let texture = own.and_then(|w| art.picture(&w)).or_else(|| art.picture(&plain));
+                    if let Some(texture) = texture {
+                        egui::Image::new(&texture).paint_at(ui, spot);
+                    }
                     let mut on = ticked.contains(&app.key);
                     let tick = egui::Checkbox::new(&mut on, &app.name);
                     if ui.add_enabled(app.how != How::None, tick).changed() {
@@ -188,6 +259,7 @@ impl App {
         let control = Arc::new(Control::default());
         self.apps.results.clear();
         self.apps.ticked.clear();
+        self.apps.past = false;
         let running =
             Running { control: control.clone(), of: chosen.len(), words: "Starting…".into() };
         self.apps.running = Some(running);

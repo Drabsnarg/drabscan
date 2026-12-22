@@ -18,6 +18,8 @@ pub struct InstalledApp {
     /// `2026-01-02`, or empty.
     pub installed: String,
     pub how: How,
+    /// The file that holds its icon, or empty.
+    pub icon: String,
 }
 
 /// How an app is uninstalled.
@@ -271,6 +273,17 @@ mod windows {
                 size: number("EstimatedSize").filter(|&kb| kb > 0).map(|kb| u64::from(kb) * 1024),
                 installed,
                 how,
+                // Registered as a file, sometimes quoted, sometimes with `,0` after it.
+                icon: expand(
+                    text("DisplayIcon")
+                        .rsplit_once(',')
+                        .map_or(text("DisplayIcon").as_str(), |(path, at)| {
+                            if at.trim().parse::<i32>().is_ok() { path } else { "" }
+                        }),
+                )
+                .trim()
+                .trim_matches('"')
+                .to_string(),
             })
         }
     }
@@ -373,6 +386,7 @@ mod windows {
                             publisher: cells.next()?,
                             size: None,
                             installed: String::new(),
+                            icon: String::new(),
                         })
                     })),
                     Err(e) => problems.push(format!("Store apps could not be read: {e}")),

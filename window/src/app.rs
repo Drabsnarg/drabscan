@@ -2,17 +2,21 @@
 
 use crate::apps::{Apps, System};
 use crate::appsview::AppsView;
+use crate::art::Art;
 use crate::ring::{self, Geometry, LEVELS};
-use crate::saved::{self, KINDS, Narrow, Saved};
-use crate::work::{self, Back, Criteria, Data, Export, Found, Message, Scan, Sort};
-use crate::{icon, open};
+use crate::saved::{self, KINDS, Looks, Narrow, Saved};
+use crate::theme::{self, CREAM as PAPER, DIM, LIVE, PANEL};
+use crate::work::{self, Back, Criteria, Data, Export, Found, Message, Scan};
+use crate::{icon, open, scanfx};
 use drabscan::index::Store;
 use drabscan::job::Event;
 use drabscan::map::{Item, Slice};
 use drabscan::report::{self, Row, Selection};
+use drabscan::scan::Progress;
+use drabscan::search::Order;
 use drabscan::text::{self, count, number, printable, size};
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, FontId, Key, Layout, Rect, RichText, Role, Sense, Stroke,
+    self, Align, Color32, FontId, Key, Layout, PopupCloseBehavior, Rect, RichText, Role, Sense,
     TextStyle, Ui, WidgetInfo, pos2, vec2,
 };
 use std::collections::BTreeSet;
@@ -21,11 +25,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 
-const INK: Color32 = Color32::from_rgb(22, 24, 32);
-const PANEL: Color32 = Color32::from_rgb(30, 33, 43);
-pub(crate) const AMBER: Color32 = Color32::from_rgb(240, 171, 68);
-const PAPER: Color32 = Color32::from_rgb(236, 232, 222);
-pub(crate) const DIM: Color32 = Color32::from_rgb(150, 152, 164);
 const ROW: f32 = 40.0;
 /// Slices thinner than this part of a turn are drawn together.
 const SMALLEST: f64 = 0.004;
@@ -56,11 +55,13 @@ const VIEWS: [(View, &str); 4] = [
     (View::Apps, "Apps"),
 ];
 
-const SORTS: [(Sort, &str); 4] = [
-    (Sort::Largest, "Largest first"),
-    (Sort::Newest, "Newest first"),
-    (Sort::Oldest, "Oldest first"),
-    (Sort::Name, "By name"),
+const SORTS: [(Order, &str); 6] = [
+    (Order::Largest, "Largest first"),
+    (Order::Smallest, "Smallest first"),
+    (Order::Newest, "Newest first"),
+    (Order::Oldest, "Oldest first"),
+    (Order::Name, "A to Z"),
+    (Order::NameBack, "Z to A"),
 ];
 
 /// What a click on a row of a breakdown, or on a folder, asks to see.
@@ -77,8 +78,8 @@ const TABS: [(Tab, &str); 6] = [
     (Tab::Codec, "Codec"),
     (Tab::Project, "Project"),
     (Tab::Age, "Age"),
-    (Tab::Archive, "Archive"),
-    (Tab::LeftOut, "Left out"),
+    (Tab::Archive, "Free up space"),
+    (Tab::LeftOut, "Not scanned"),
 ];
 
 /// One line of a list.
@@ -110,6 +111,8 @@ pub(crate) enum Action {
     ForgetFilter(usize),
     ReadApps,
     Uninstall,
+    Choose(Vec<u8>),
+    Order(Order),
 }
 
 pub struct App {
@@ -119,11 +122,17 @@ pub struct App {
     pub(crate) apps: AppsView,
     view: View,
     narrow: Narrow,
-    sort: Sort,
+    pub(crate) order: Order,
+    pub(crate) looks: Looks,
+    pub(crate) art: Art,
+    /// The path of the item in the list that was clicked.
+    pub(crate) chosen: Option<Vec<u8>>,
+    /// Whether the less used filters are showing.
+    advanced: bool,
     saved: Vec<Saved>,
     save_as: String,
     inbox: Receiver<Message>,
-    data: Option<Data>,
+    pub(crate) data: Option<Data>,
     loading: bool,
 
     tab: Tab,
@@ -139,7 +148,7 @@ pub struct App {
     ticked: BTreeSet<PathBuf>,
 
     query: String,
-    found: Option<Found>,
+    pub(crate) found: Option<Found>,
     searching: bool,
 
     free: String,
@@ -148,29 +157,11 @@ pub struct App {
 
     cancel: Option<Arc<AtomicBool>>,
     progress: String,
+    step: Option<Progress>,
     messages: Vec<String>,
     /// Folders whose result looked like a drive had gone away.
     refused: Vec<PathBuf>,
     saving: bool,
-}
-
-fn style(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
-    ctx.all_styles_mut(|style| {
-        let v = &mut style.visuals;
-        v.panel_fill = PANEL;
-        v.window_fill = PANEL;
-        v.extreme_bg_color = INK;
-        v.override_text_color = Some(PAPER);
-        v.selection.bg_fill = Color32::from_rgb(104, 76, 34);
-        v.selection.stroke = Stroke::new(1.0, AMBER);
-        v.widgets.hovered.bg_stroke = Stroke::new(1.0, AMBER);
-        for widget in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
-            widget.corner_radius = CornerRadius::same(2);
-        }
-        style.spacing.item_spacing = vec2(8.0, 6.0);
-        style.spacing.button_padding = vec2(10.0, 4.0);
-    });
 }
 
 impl App {
@@ -180,7 +171,8 @@ impl App {
 
     /// With the apps read from somewhere else, so that tests uninstall nothing real.
     pub fn with_apps(ctx: egui::Context, store: Store, system: Arc<dyn Apps>) -> App {
-        style(&ctx);
+        theme::apply(&ctx);
+        let art = Art::new(ctx.clone());
         let (back, inbox) = work::channel(ctx);
         let store_folder = store.folder.clone();
         let mut app = App {
@@ -190,7 +182,11 @@ impl App {
             apps: AppsView::default(),
             view: View::Split,
             narrow: Narrow::default(),
-            sort: Sort::default(),
+            order: Order::default(),
+            looks: saved::load_looks(&store_folder),
+            art,
+            chosen: None,
+            advanced: false,
             saved: saved::load(&store_folder),
             save_as: String::new(),
             inbox,
@@ -212,6 +208,7 @@ impl App {
             archive: None,
             cancel: None,
             progress: String::new(),
+            step: None,
             messages: Vec::new(),
             refused: Vec::new(),
             saving: false,
@@ -295,6 +292,7 @@ impl App {
         self.messages.clear();
         self.refused.clear();
         self.progress = "Starting…".into();
+        self.step = None;
         work::scan(self.store.clone_folder(), Scan { paths, replace, cancel }, self.back.clone());
     }
 
@@ -315,7 +313,10 @@ impl App {
                     // The box may have changed while this was being looked for.
                     self.search();
                 }
-                Message::Scan(Event::Progress(p)) => self.progress = work::progress_words(&p),
+                Message::Scan(Event::Progress(p)) => {
+                    self.progress = work::progress_words(&p);
+                    self.step = Some(p);
+                }
                 Message::Scan(Event::Network(shown)) => self
                     .messages
                     .push(format!("Scanning {shown}, a network drive, because you picked it.")),
@@ -342,15 +343,22 @@ impl App {
                 Message::ScansEnded => {
                     self.cancel = None;
                     self.progress.clear();
+                    self.step = None;
                     self.reload();
                 }
-                Message::Apps(list, problems) => self.apps.loaded(list, problems),
+                Message::Apps(list, problems) => {
+                    self.apps.loaded(list, problems);
+                    self.read_history();
+                }
                 Message::Uninstalling(words) => {
                     if let Some(running) = &mut self.apps.running {
                         running.words = words;
                     }
                 }
-                Message::Uninstalled(name, outcome) => self.apps.ended(&name, &outcome),
+                Message::Uninstalled(name, outcome) => {
+                    self.apps.ended(&name, &outcome);
+                    self.read_history();
+                }
                 Message::BatchEnded => {
                     self.apps.running = None;
                     self.apps.loading = true;
@@ -366,12 +374,17 @@ impl App {
         }
     }
 
-    /// What the box and the filters ask for, if anything.
+    fn read_history(&mut self) {
+        let log = crate::apps::log_file(self.store.folder.clone());
+        self.apps.read_history(&log);
+    }
+
+    /// What the box and the filters ask for.
     fn criteria(&self) -> Option<Criteria> {
         let text = self.query.trim().to_string();
         let (filter, _) = self.narrow.filter();
-        let asked = !text.is_empty() || filter.asks();
-        asked.then_some(Criteria { text, filter, sort: self.sort })
+        // Nothing asked for lists everything.
+        Some(Criteria { text, filter, sort: self.order })
     }
 
     /// Looks for it, one search at a time.
@@ -393,9 +406,9 @@ impl App {
         self.narrow = Narrow::default();
         self.query.clear();
         match pick {
-            Pick::Codec(name) => self.narrow.codec = Some(name),
-            Pick::Age(row) => self.narrow.age = Some(row),
-            Pick::Folder(path) => self.narrow.folder = Some(path),
+            Pick::Codec(name) => self.narrow.codecs = vec![name],
+            Pick::Age(row) => self.narrow.ages = vec![row],
+            Pick::Folder(path) => self.narrow.folders = vec![path],
             Pick::Loose => self.narrow.loose = true,
         }
         self.show(Tab::Find);
@@ -445,23 +458,8 @@ impl App {
             Tab::Project => data.projects.iter().map(from_row).collect(),
             Tab::Age => data.ages.iter().map(from_row).collect(),
             Tab::Archive => self.archive.iter().flat_map(|(_, rows)| rows).map(from_row).collect(),
-            Tab::Find => {
-                let hits = self.found.iter().flat_map(|f| &f.hits);
-                hits.map(|hit| {
-                    let path = printable(&hit.path);
-                    let name = path.rsplit(['/', '\\']).next().unwrap_or_default().to_string();
-                    let detail = format!("{}  ·  {path}", work::hit_details(hit, now));
-                    Line {
-                        title: name,
-                        detail,
-                        bytes: hit.size,
-                        place: Some((hit.path.clone(), hit.size.is_none())),
-                        share: share(hit.size.unwrap_or(0)),
-                        pick: hit.size.is_none().then(|| Pick::Folder(hit.path.clone())),
-                    }
-                })
-                .collect()
-            }
+            // Drawn by `browse`, which only words the rows on screen.
+            Tab::Find => Vec::new(),
             Tab::LeftOut => {
                 let gaps = &data.gaps;
                 let mut lines = Vec::new();
@@ -500,16 +498,25 @@ impl App {
         let cells = |line: Line| {
             let path = line.place.map_or(String::new(), |(p, _)| printable(&p));
             let bytes = line.bytes.map_or(String::new(), |b| b.to_string());
-            vec![line.title, path, bytes, line.detail]
+            vec![line.title, path, bytes, String::new(), line.detail]
         };
         Some(Export::Rows(self.lines().into_iter().map(cells).collect()))
+    }
+
+    /// What the list on screen is of: the places chosen, or every scan.
+    fn places(&self) -> Vec<Vec<u8>> {
+        let chosen = self.found.as_ref().filter(|_| self.tab == Tab::Find);
+        match chosen.map(|f| &f.criteria.filter.under) {
+            Some(under) if !under.is_empty() => under.clone(),
+            _ => self.data.iter().flat_map(|d| d.scans.iter()).map(|s| s.root.clone()).collect(),
+        }
     }
 
     /// Saves the list on screen. An existing file is never replaced.
     pub fn export_to(&mut self, to: &Path) {
         if let Some(export) = self.export() {
             self.saving = true;
-            work::save(export, to.into(), self.back.clone());
+            work::save(export, self.places(), to.into(), self.back.clone());
         }
     }
 
@@ -543,7 +550,7 @@ impl App {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
             paint_mark(ui, rect);
-            ui.label(RichText::new("drabscan").size(18.0).strong());
+            ui.label(RichText::new("drabscan").font(theme::display(24.0)));
             ui.add_space(12.0);
             for (view, name) in VIEWS {
                 if ui.selectable_label(self.view == view, name).clicked() {
@@ -560,21 +567,16 @@ impl App {
             {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let files = count(data.map.files(0), "file");
-                    ui.label(format!("{} in {files}", size(data.map.size(0))));
+                    let words = format!("{} in {files}", size(data.map.size(0)));
+                    ui.label(RichText::new(words).monospace().color(DIM));
                 });
             }
         });
     }
 
     fn footer(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        if self.cancel.is_some() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(&self.progress);
-                if ui.button("Cancel").clicked() {
-                    actions.push(Action::Cancel);
-                }
-            });
+        if self.cancel.is_some() && scanfx::show(ui, self.step.as_ref(), &self.progress) {
+            actions.push(Action::Cancel);
         }
         for message in self.messages.iter().rev().take(4).rev() {
             ui.label(message);
@@ -687,7 +689,7 @@ impl App {
             painter.text(at, egui::Align2::CENTER_CENTER, what, font, colour);
         };
         text(-20.0, &short, 14.0, PAPER);
-        text(4.0, &size(bytes), 22.0, AMBER);
+        text(4.0, &size(bytes), 22.0, LIVE);
         let share = bytes as f64 * 100.0 / map.size(self.focus).max(1) as f64;
         match (under, map.parent(self.focus)) {
             (Some(_), _) => text(28.0, &format!("{share:.1}%"), 12.0, DIM),
@@ -723,80 +725,40 @@ impl App {
         }
     }
 
-    /// The filter buttons and boxes above the list of files. Nothing here
-    /// needs to be typed as a search word.
+    /// The filters above the list of files. The kind buttons are always there
+    /// and the rest sit behind Advanced. Any mix of them can be chosen.
     fn filters(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let mut changed = false;
         let narrow = &mut self.narrow;
         ui.horizontal_wrapped(|ui| {
             for (at, (name, _)) in KINDS.iter().enumerate() {
-                changed |= ui.selectable_value(&mut narrow.kind, at, *name).changed();
+                let on = if at == 0 { narrow.kinds == 0 } else { narrow.pressed(at) };
+                if ui.selectable_label(on, *name).clicked() {
+                    narrow.press(at);
+                    changed = true;
+                }
             }
-        });
-        ui.horizontal_wrapped(|ui| {
-            let mut entry = |ui: &mut Ui, name: &str, hint: &str, width: f32, text: &mut String| {
-                let label = ui.label(name);
-                let edit = egui::TextEdit::singleline(text).hint_text(hint).desired_width(width);
-                changed |= ui.add(edit).labelled_by(label.id).changed();
-            };
-            entry(ui, "Type", "mov, mxf", 80.0, &mut narrow.types);
-            entry(ui, "Bigger than", "1GB", 56.0, &mut narrow.over);
-            entry(ui, "Smaller than", "10GB", 56.0, &mut narrow.under_size);
-        });
-        let data = self.data.as_ref();
-        ui.horizontal_wrapped(|ui| {
-            let codecs = data.iter().flat_map(|d| d.codecs.iter().map(|r| r.name.as_str()));
-            changed |= choice(ui, "codec", "Any codec", codecs, &mut narrow.codec);
-            let ages = data.iter().flat_map(|d| d.ages.iter().map(|r| r.name.as_str()));
-            changed |= choice(ui, "age", "Any date", ages, &mut narrow.age);
-            let shown = narrow.folder.as_ref().map(|f| shorten(&printable(f), 28));
-            let shown = shown.unwrap_or_else(|| "All drives and folders".into());
-            egui::ComboBox::from_id_salt("where").selected_text(shown).show_ui(ui, |ui| {
-                changed |= ui
-                    .selectable_value(&mut narrow.folder, None, "All drives and folders")
-                    .changed();
-                for scan in data.iter().flat_map(|d| d.scans.iter()) {
-                    let root = Some(scan.root.clone());
-                    changed |= ui
-                        .selectable_value(&mut narrow.folder, root, printable(&scan.root))
-                        .changed();
+            ui.separator();
+            // Says how many are set, so a filter out of sight is not forgotten.
+            let beyond = Narrow { kinds: narrow.kinds, ..Narrow::default() };
+            let words = if *narrow == beyond { "Advanced" } else { "Advanced •" };
+            ui.toggle_value(&mut self.advanced, words);
+            if *narrow != Narrow::default() || !self.query.is_empty() {
+                if ui.button("Clear filters").clicked() {
+                    *narrow = Narrow::default();
+                    self.query.clear();
+                    changed = true;
                 }
-            });
-            let now = SORTS.iter().find(|s| s.0 == self.sort).map_or("", |s| s.1);
-            egui::ComboBox::from_id_salt("sort").selected_text(now).show_ui(ui, |ui| {
-                for (sort, name) in SORTS {
-                    changed |= ui.selectable_value(&mut self.sort, sort, name).changed();
-                }
-            });
-        });
-        ui.horizontal_wrapped(|ui| {
-            changed |= ui.checkbox(&mut narrow.match_case, "Match case").changed();
-            changed |= ui.checkbox(&mut narrow.whole_word, "Whole word").changed();
-            changed |= ui.checkbox(&mut narrow.match_path, "Search folder names too").changed();
-        });
-        if narrow.loose && ui.button("Not in a project folder  ×").clicked() {
-            narrow.loose = false;
-            changed = true;
-        }
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Clear filters").clicked() {
-                *narrow = Narrow::default();
-                self.query.clear();
+            }
+            if narrow.loose && ui.button("Not in a project folder  ×").clicked() {
+                narrow.loose = false;
                 changed = true;
-            }
-            let label = ui.label("Save as");
-            let edit = egui::TextEdit::singleline(&mut self.save_as).desired_width(100.0);
-            ui.add(edit).labelled_by(label.id);
-            let ready = !self.save_as.trim().is_empty();
-            if ui.add_enabled(ready, egui::Button::new("Save these filters")).clicked() {
-                actions.push(Action::SaveFilter);
             }
         });
         if !self.saved.is_empty() {
             ui.horizontal_wrapped(|ui| {
-                ui.label("Saved:");
                 for (at, filter) in self.saved.iter().enumerate() {
-                    let button = ui.button(&filter.name);
+                    let button = ui.button(format!("Saved: {}", filter.name));
                     if button.clicked() {
                         actions.push(Action::UseFilter(at));
                     }
@@ -809,8 +771,61 @@ impl App {
                 }
             });
         }
+        if self.advanced {
+            changed |= self.advanced_filters(ui, actions);
+        }
         if changed {
             self.search();
+        }
+    }
+
+    fn advanced_filters(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) -> bool {
+        let mut changed = false;
+        let narrow = &mut self.narrow;
+        let data = self.data.as_ref();
+        ui.horizontal_wrapped(|ui| {
+            let codecs = data.iter().flat_map(|d| d.codecs.iter().map(|r| r.name.as_str()));
+            changed |= several(ui, "codec", "Any codec", codecs, &mut narrow.codecs);
+            let ages = data.iter().flat_map(|d| d.ages.iter().map(|r| r.name.as_str()));
+            changed |= several(ui, "age", "Any date", ages, &mut narrow.ages);
+            changed |= places(ui, data, &mut narrow.folders);
+            let now = SORTS.iter().find(|s| s.0 == self.order).map_or("", |s| s.1);
+            egui::ComboBox::from_id_salt("sort").selected_text(now).show_ui(ui, |ui| {
+                for (order, name) in SORTS {
+                    changed |= ui.selectable_value(&mut self.order, order, name).changed();
+                }
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            let mut entry = |ui: &mut Ui, name: &str, hint: &str, width: f32, text: &mut String| {
+                let label = ui.label(name);
+                let edit = egui::TextEdit::singleline(text).hint_text(hint).desired_width(width);
+                changed |= ui.add(edit).labelled_by(label.id).changed();
+            };
+            entry(ui, "Type", "mov, mxf", 80.0, &mut narrow.types);
+            entry(ui, "Bigger than", "1GB", 56.0, &mut narrow.over);
+            entry(ui, "Smaller than", "10GB", 56.0, &mut narrow.under_size);
+        });
+        ui.horizontal_wrapped(|ui| {
+            changed |= ui.checkbox(&mut narrow.match_case, "Match case").changed();
+            changed |= ui.checkbox(&mut narrow.whole_word, "Whole word").changed();
+            changed |= ui.checkbox(&mut narrow.match_path, "Search folder names too").changed();
+        });
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label("Save as");
+            let edit = egui::TextEdit::singleline(&mut self.save_as).desired_width(100.0);
+            ui.add(edit).labelled_by(label.id);
+            let ready = !self.save_as.trim().is_empty();
+            if ui.add_enabled(ready, egui::Button::new("Save these filters")).clicked() {
+                actions.push(Action::SaveFilter);
+            }
+        });
+        changed
+    }
+
+    pub(crate) fn keep_looks(&mut self) {
+        if let Err(e) = saved::store_looks(&self.store.folder, self.looks) {
+            self.messages.push(format!("Could not keep the view: {e}"));
         }
     }
 
@@ -832,7 +847,10 @@ impl App {
                 ui.horizontal(|ui| {
                     let label = ui.label("Name");
                     let edit = egui::TextEdit::singleline(&mut self.query)
-                        .hint_text("words in the name, or a pattern such as *.mov")
+                        .hint_text(
+                            "Search everything: words in the name, or a pattern such as *.mov",
+                        )
+                        .margin(egui::Margin::symmetric(10, 7))
                         .desired_width(f32::INFINITY);
                     if ui.add(edit).labelled_by(label.id).changed() {
                         self.search();
@@ -852,9 +870,23 @@ impl App {
                     Some(f) => format!("{} found", number(f.total as u64)),
                     None => String::new(),
                 };
-                ui.label(RichText::new(note).color(DIM));
+                self.toolbar(ui, &note);
+                let found = self.found.as_ref().is_some_and(|f| f.total > 0);
+                let exportable = found && !self.saving;
+                egui::Panel::bottom("export").show(ui, |ui| {
+                    if ui.add_enabled(exportable, egui::Button::new("Export list…")).clicked() {
+                        actions.push(Action::Export);
+                    }
+                });
+                self.browse(ui, actions);
+                return;
             }
             Tab::Archive => {
+                ui.heading("Which old projects could you move off?");
+                let what = "Say how much room you need and how long a project must have sat \
+                            untouched. drabscan lists the project folders that would free it. \
+                            It is only a suggestion: nothing is moved or deleted.";
+                ui.add(egui::Label::new(RichText::new(what).color(DIM)).wrap());
                 ui.horizontal(|ui| {
                     let label = ui.label("Free up");
                     let free = egui::TextEdit::singleline(&mut self.free).desired_width(70.0);
@@ -869,7 +901,7 @@ impl App {
                     }
                 });
                 if let Some((words, _)) = &self.archive {
-                    ui.label(RichText::new(words).color(DIM));
+                    ui.label(RichText::new(words).color(LIVE));
                 }
             }
             _ => {}
@@ -902,7 +934,7 @@ impl App {
             Action::Export => {
                 let chosen = rfd::FileDialog::new()
                     .set_title("Export list")
-                    .set_file_name("drabscan list.csv")
+                    .set_file_name(work::file_name(&self.places(), text::now()))
                     .add_filter("Comma separated", &["csv"])
                     .save_file();
                 if let Some(to) = chosen {
@@ -951,6 +983,11 @@ impl App {
             }
             Action::ReadApps => self.read_apps(),
             Action::Uninstall => self.uninstall(),
+            Action::Choose(path) => self.chosen = Some(path),
+            Action::Order(order) => {
+                self.order = order;
+                self.search();
+            }
             Action::Retry => {
                 let refused = std::mem::take(&mut self.refused);
                 self.scan(refused, true);
@@ -962,6 +999,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.receive();
+        self.art.receive(ui.ctx());
         let mut actions = Vec::new();
         egui::Panel::top("header").show(ui, |ui| self.header(ui, &mut actions));
         egui::Panel::bottom("footer").show(ui, |ui| self.footer(ui, &mut actions));
@@ -985,7 +1023,8 @@ impl eframe::App for App {
                 egui::CentralPanel::default().show(ui, |ui| self.side(ui, &mut actions));
             }
             View::Apps => {
-                egui::CentralPanel::default().show(ui, |ui| self.apps.ui(ui, &mut actions));
+                egui::CentralPanel::default()
+                    .show(ui, |ui| self.apps.ui(ui, &mut self.art, &mut actions));
             }
         }
         for action in actions {
@@ -995,7 +1034,7 @@ impl eframe::App for App {
 }
 
 /// The only things a right-click offers. None of them changes a file.
-fn menu(
+pub(crate) fn menu(
     ui: &mut Ui,
     name: &str,
     place: &Option<(Vec<u8>, bool)>,
@@ -1034,18 +1073,18 @@ fn row(ui: &mut Ui, line: &Line, actions: &mut Vec<Action>) {
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &spoken));
     let painter = ui.painter_at(rect);
     if response.hovered() || response.context_menu_opened() {
-        painter.rect_filled(rect, 2.0, Color32::from_rgb(46, 50, 64));
+        painter.rect_filled(rect, 4.0, theme::MURK);
     }
     // How much of everything this is, as a thin bar under the line.
     let bar = (rect.width() - 8.0) * line.share.clamp(0.0, 1.0);
     let at = pos2(rect.left() + 4.0, rect.bottom() - 3.0);
-    painter.rect_filled(Rect::from_min_size(at, vec2(bar, 2.0)), 0.0, AMBER);
+    painter.rect_filled(Rect::from_min_size(at, vec2(bar, 2.0)), 0.0, LIVE);
 
     let body = TextStyle::Body.resolve(ui.style());
     let small = TextStyle::Small.resolve(ui.style());
-    let number = painter.layout_no_wrap(bytes, body.clone(), AMBER);
+    let number = painter.layout_no_wrap(bytes, body.clone(), LIVE);
     let number_width = number.size().x;
-    painter.galley(pos2(rect.right() - 6.0 - number_width, rect.top() + 5.0), number, AMBER);
+    painter.galley(pos2(rect.right() - 6.0 - number_width, rect.top() + 5.0), number, LIVE);
     let left = |y: f32, text: &str, font: FontId, colour: Color32, room: f32| {
         let mut job = egui::text::LayoutJob::simple_singleline(text.into(), font, colour);
         job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(20.0));
@@ -1064,23 +1103,70 @@ fn row(ui: &mut Ui, line: &Line, actions: &mut Vec<Action>) {
     response.context_menu(|ui| menu(ui, &line.title, &line.place, true, actions));
 }
 
-/// A drop-down where the first entry means no filter.
-fn choice<'a>(
+/// A drop-down of ticks: any number of them, and none means no filter.
+fn several<'a>(
     ui: &mut Ui,
     id: &str,
     any: &str,
     names: impl Iterator<Item = &'a str>,
-    chosen: &mut Option<String>,
+    chosen: &mut Vec<String>,
 ) -> bool {
-    let before = chosen.clone();
-    let shown = chosen.as_deref().unwrap_or(any).to_string();
-    egui::ComboBox::from_id_salt(id).selected_text(shown).show_ui(ui, |ui| {
-        ui.selectable_value(chosen, None, any);
-        for name in names {
-            ui.selectable_value(chosen, Some(name.to_string()), name);
-        }
-    });
-    *chosen != before
+    let shown = match chosen.as_slice() {
+        [] => any.to_string(),
+        [one] => one.clone(),
+        more => format!("{} {id}s", more.len()),
+    };
+    let mut changed = false;
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(shown)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(chosen.is_empty(), any).clicked() {
+                changed |= !chosen.is_empty();
+                chosen.clear();
+            }
+            for name in names {
+                let mut on = chosen.iter().any(|c| c == name);
+                if ui.checkbox(&mut on, name).changed() {
+                    chosen.retain(|c| c != name);
+                    if on {
+                        chosen.push(name.to_string());
+                    }
+                    changed = true;
+                }
+            }
+        });
+    changed
+}
+
+/// The same for the scanned drives and folders.
+fn places(ui: &mut Ui, data: Option<&Data>, chosen: &mut Vec<Vec<u8>>) -> bool {
+    let shown = match chosen.as_slice() {
+        [] => "All drives and folders".to_string(),
+        [one] => shorten(&printable(one), 28),
+        more => format!("{} places", more.len()),
+    };
+    let mut changed = false;
+    egui::ComboBox::from_id_salt("where")
+        .selected_text(shown)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(chosen.is_empty(), "All drives and folders").clicked() {
+                changed |= !chosen.is_empty();
+                chosen.clear();
+            }
+            for scan in data.iter().flat_map(|d| d.scans.iter()) {
+                let mut on = chosen.contains(&scan.root);
+                if ui.checkbox(&mut on, printable(&scan.root)).changed() {
+                    chosen.retain(|c| c != &scan.root);
+                    if on {
+                        chosen.push(scan.root.clone());
+                    }
+                    changed = true;
+                }
+            }
+        });
+    changed
 }
 
 fn shorten(name: &str, most: usize) -> String {

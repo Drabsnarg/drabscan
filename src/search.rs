@@ -6,6 +6,7 @@ use crate::text::{self, parse_days, parse_size};
 use crate::volumes::is_inside;
 use std::collections::HashSet;
 
+#[derive(Debug, Clone)]
 pub struct Hit {
     pub path: Vec<u8>,
     /// `None` for a folder.

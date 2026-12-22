@@ -1,20 +1,48 @@
-//! drabscan's icon, drawn by code so that no picture file is needed: a ring in
-//! four uneven slices with a small square in the middle. The build script uses
-//! this file too.
+//! The program's icon, drawn by code so that no picture file is needed: the
+//! Drabsnarg mark, three rings around one live point, on a dark tile. The
+//! build script uses this file too.
 
 pub const SIZE: u32 = 64;
 
+/// How far a point is from the edge of a D: flat at `left`, round about the
+/// centre, on a grid 100 wide.
+fn from_d(x: f32, y: f32, left: f32, radius: f32) -> f32 {
+    if x >= 50.0 {
+        return ((x - 50.0).hypot(y - 50.0) - radius).abs();
+    }
+    // Left of the centre it is three sides of a box with square corners.
+    let out_x = left - x;
+    let out_y = (y - 50.0).abs() - radius;
+    out_x.max(out_y).abs()
+}
+
+/// The colour of the mark at a point on its own grid, if it paints there.
+fn mark(x: f32, y: f32) -> Option<[u8; 3]> {
+    let from_centre = (x - 50.0).hypot(y - 50.0);
+    if from_centre <= 2.2 {
+        Some([236, 229, 210])
+    } else if from_centre <= 5.5 {
+        Some([61, 240, 160])
+    } else if from_d(x, y, 40.0, 12.0) <= 3.5 {
+        Some([71, 124, 108])
+    } else if from_d(x, y, 27.0, 26.0) <= 4.0 {
+        Some([111, 168, 148])
+    } else if from_d(x, y, 12.0, 40.0) <= 4.5 {
+        Some([168, 216, 192])
+    } else {
+        None
+    }
+}
+
 /// Red, green, blue and alpha for a square picture `size` pixels wide.
 pub fn pixels(size: u32) -> Vec<u8> {
-    // Where each slice ends, as a part of a turn, and its colour.
-    const SLICES: [(f32, [u8; 3]); 4] = [
-        (0.42, [240, 171, 68]),
-        (0.66, [63, 184, 175]),
-        (0.84, [226, 107, 99]),
-        (1.00, [150, 132, 214]),
-    ];
     const SAMPLES: u32 = 4;
-    let middle = size as f32 / 2.0;
+    const PLATE: [u8; 3] = [17, 37, 31];
+    let whole = size as f32;
+    // As in the app icon: a tile with rounded corners, the mark 72% of it.
+    let corner = whole * 230.0 / 1024.0;
+    let margin = whole * 0.13;
+    let scale = 100.0 / (whole - 2.0 * margin);
     let mut out = Vec::with_capacity((size * size * 4) as usize);
     for y in 0..size {
         for x in 0..size {
@@ -22,22 +50,16 @@ pub fn pixels(size: u32) -> Vec<u8> {
             let mut covered = 0;
             for sample in 0..SAMPLES * SAMPLES {
                 let step = |n: u32| (n as f32 + 0.5) / SAMPLES as f32;
-                let dx = (x as f32 + step(sample % SAMPLES) - middle) / middle;
-                let dy = (y as f32 + step(sample / SAMPLES) - middle) / middle;
-                let radius = dx.hypot(dy);
-                let turn = (dx.atan2(-dy) / std::f32::consts::TAU).rem_euclid(1.0);
-                let colour = if (0.50..=0.96).contains(&radius) {
-                    SLICES.iter().find(|(end, _)| turn < *end).map(|&(_, c)| c)
-                } else if dx.abs().max(dy.abs()) <= 0.2 {
-                    Some([236, 232, 222])
-                } else {
-                    None
-                };
-                if let Some(colour) = colour {
-                    covered += 1;
-                    for (total, part) in sum.iter_mut().zip(colour) {
-                        *total += u32::from(part);
-                    }
+                let px = x as f32 + step(sample % SAMPLES);
+                let py = y as f32 + step(sample / SAMPLES);
+                let past = |p: f32| (corner - p).max(p - (whole - corner)).max(0.0);
+                if past(px).hypot(past(py)) > corner {
+                    continue;
+                }
+                let colour = mark((px - margin) * scale, (py - margin) * scale).unwrap_or(PLATE);
+                covered += 1;
+                for (total, part) in sum.iter_mut().zip(colour) {
+                    *total += u32::from(part);
                 }
             }
             out.extend(sum.map(|total| (total / covered.max(1)) as u8));
@@ -93,8 +115,10 @@ mod tests {
         let pixels = pixels(64);
         assert_eq!(pixels.len(), 64 * 64 * 4);
         assert_eq!(pixels[3], 0);
-        let ring = (32 * 64 + 8) * 4;
+        // The outer ring, left of the centre.
+        let ring = (32 * 64 + 14) * 4;
         assert_eq!(pixels[ring + 3], 255);
+        assert_eq!(pixels[ring + 1], 216);
     }
 
     #[test]

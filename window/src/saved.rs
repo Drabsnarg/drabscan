@@ -18,18 +18,22 @@ pub const KINDS: [(&str, &str); 8] = [
 ];
 const FOLDERS: usize = 7;
 
+/// Parts one choice of a filter from the next in a saved line.
+const AND: char = '\u{1f}';
+
 /// The filters that have controls of their own.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Narrow {
-    /// A place in `KINDS`.
-    pub kind: usize,
+    /// The kind buttons pressed, a bit for each place in `KINDS`. None
+    /// pressed means everything.
+    pub kinds: u16,
     pub types: String,
     pub over: String,
     pub under_size: String,
-    pub codec: Option<String>,
-    /// The name of a row of the age breakdown.
-    pub age: Option<String>,
-    pub folder: Option<Vec<u8>>,
+    pub codecs: Vec<String>,
+    /// Names of rows of the age breakdown.
+    pub ages: Vec<String>,
+    pub folders: Vec<Vec<u8>>,
     pub loose: bool,
     pub match_case: bool,
     pub whole_word: bool,
@@ -37,6 +41,15 @@ pub struct Narrow {
 }
 
 impl Narrow {
+    pub fn pressed(&self, kind: usize) -> bool {
+        self.kinds & (1 << kind) != 0
+    }
+
+    /// Presses or releases a kind button. `Everything` releases the others.
+    pub fn press(&mut self, kind: usize) {
+        self.kinds = if kind == 0 { 0 } else { self.kinds ^ (1 << kind) };
+    }
+
     /// What the engine is asked, and why a box could not be read.
     pub fn filter(&self) -> (Filter, Option<String>) {
         let mut problem = None;
@@ -48,18 +61,25 @@ impl Narrow {
         };
         let (min_size, max_size) = (bytes(&self.over), bytes(&self.under_size));
         // Types that were typed say more than the button does.
-        let kind = KINDS.get(self.kind).map_or("", |k| k.1);
-        let types = if self.types.trim().is_empty() { kind } else { &self.types };
+        let kinds = KINDS.iter().enumerate().filter(|(at, _)| self.pressed(*at));
+        let kinds = kinds.map(|k| k.1.1).collect::<Vec<_>>().join(" ");
+        let typed = !self.types.trim().is_empty();
+        let types = if typed { &self.types } else { &kinds };
         let types = types.split([',', ' ']).map(|t| t.trim_start_matches(['*', '.']));
+        let folders = self.pressed(FOLDERS);
+        let extensions: Vec<String> =
+            types.filter(|t| !t.is_empty()).map(str::to_lowercase).collect();
         let filter = Filter {
-            extensions: types.filter(|t| !t.is_empty()).map(str::to_lowercase).collect(),
+            // Folders pressed with nothing else asks for folders alone.
+            only: (folders && extensions.is_empty()).then_some(Only::Folders),
+            folders_too: folders,
+            extensions,
             min_size,
             max_size,
-            codec: self.codec.clone().map(Codec::Is),
-            age: self.age.as_deref().and_then(Age::of_row),
-            under: self.folder.clone(),
+            codecs: self.codecs.iter().cloned().map(Codec::Is).collect(),
+            ages: self.ages.iter().filter_map(|row| Age::of_row(row)).collect(),
+            under: self.folders.clone(),
             loose: self.loose,
-            only: (self.kind == FOLDERS).then_some(Only::Folders),
             match_case: self.match_case,
             whole_word: self.whole_word,
             match_path: self.match_path,
@@ -97,17 +117,20 @@ fn write(saved: &Saved) -> String {
             .iter()
             .filter_map(|&(letter, on)| on.then_some(letter))
             .collect();
-    let folder = n.folder.as_deref().map(String::from_utf8_lossy).unwrap_or_default();
+    let join = |all: &[String]| all.join(&AND.to_string());
+    let folders: Vec<_> =
+        n.folders.iter().map(|f| String::from_utf8_lossy(f).into_owned()).collect();
     let cells = [
         &saved.name,
         &saved.text,
-        &n.kind.to_string(),
+        // The sign tells this from the single kind that 0.2.0 saved.
+        &format!("+{}", n.kinds),
         &n.types,
         &n.over,
         &n.under_size,
-        n.codec.as_deref().unwrap_or_default(),
-        n.age.as_deref().unwrap_or_default(),
-        &folder,
+        &join(&n.codecs),
+        &join(&n.ages),
+        &join(&folders),
         &flags,
     ];
     cells.map(|c| c.replace(['\t', '\r', '\n'], " ")).join("\t")
@@ -118,22 +141,94 @@ fn read(line: &str) -> Option<Saved> {
     let [name, text, kind, types, over, under, codec, age, folder, flags] = cells[..] else {
         return None;
     };
-    let some = |s: &str| (!s.is_empty()).then(|| s.to_string());
+    let each = |s: &str| {
+        s.split(AND).filter(|part| !part.is_empty()).map(str::to_string).collect::<Vec<_>>()
+    };
+    let kinds = match kind.strip_prefix('+') {
+        Some(mask) => mask.parse().unwrap_or(0),
+        None => match kind.parse::<u16>() {
+            Ok(one @ 1..=15) => 1 << one,
+            _ => 0,
+        },
+    };
     Some(Saved {
         name: name.into(),
         text: text.into(),
         narrow: Narrow {
-            kind: kind.parse().unwrap_or(0),
+            kinds,
             types: types.into(),
             over: over.into(),
             under_size: under.into(),
-            codec: some(codec),
-            age: some(age),
-            folder: some(folder).map(String::into_bytes),
+            codecs: each(codec),
+            ages: each(age),
+            folders: each(folder).into_iter().map(String::into_bytes).collect(),
             loose: flags.contains('l'),
             match_case: flags.contains('c'),
             whole_word: flags.contains('w'),
             match_path: flags.contains('p'),
         },
     })
+}
+
+/// How the list of files is shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Shape {
+    #[default]
+    Details,
+    Tiles,
+    Icons,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Density {
+    Compact,
+    #[default]
+    Normal,
+    Roomy,
+}
+
+pub const SHAPES: [(Shape, &str); 3] =
+    [(Shape::Details, "Details"), (Shape::Tiles, "Tiles"), (Shape::Icons, "Icons")];
+pub const DENSITIES: [(Density, &str); 3] =
+    [(Density::Compact, "Compact"), (Density::Normal, "Normal"), (Density::Roomy, "Roomy")];
+
+/// The choices about looks, kept from one run to the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Looks {
+    pub shape: Shape,
+    pub density: Density,
+    pub preview: bool,
+}
+
+impl Default for Looks {
+    fn default() -> Looks {
+        Looks { shape: Shape::default(), density: Density::default(), preview: true }
+    }
+}
+
+const LOOKS: &str = "view.txt";
+
+pub fn load_looks(folder: &Path) -> Looks {
+    let text = std::fs::read_to_string(folder.join(LOOKS)).unwrap_or_default();
+    let mut looks = Looks::default();
+    for word in text.split_whitespace() {
+        if let Some(found) = SHAPES.iter().find(|s| s.1 == word) {
+            looks.shape = found.0;
+        }
+        if let Some(found) = DENSITIES.iter().find(|d| d.1 == word) {
+            looks.density = found.0;
+        }
+        if word == "no-preview" {
+            looks.preview = false;
+        }
+    }
+    looks
+}
+
+pub fn store_looks(folder: &Path, looks: Looks) -> io::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    let shape = SHAPES.iter().find(|s| s.0 == looks.shape).map_or("", |s| s.1);
+    let density = DENSITIES.iter().find(|d| d.0 == looks.density).map_or("", |d| d.1);
+    let preview = if looks.preview { "preview" } else { "no-preview" };
+    std::fs::write(folder.join(LOOKS), format!("{shape} {density} {preview}\n"))
 }

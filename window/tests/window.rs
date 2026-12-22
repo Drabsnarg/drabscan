@@ -124,6 +124,8 @@ fn the_list_on_screen_can_be_saved() {
     window.state_mut().export_to(&to);
     settle(&mut window);
     let text = fs::read_to_string(to).unwrap();
+    assert!(text.trim_start_matches('\u{FEFF}').starts_with("Drive,"), "{text}");
+    assert!(text.contains("Saved,20"), "{text}");
     assert!(text.contains("Harbor Film") && text.contains("Night Market"), "{text}");
 }
 

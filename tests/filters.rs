@@ -84,7 +84,14 @@ fn a_row_of_a_breakdown_lists_exactly_its_files() {
     };
     for row in report::by_codec(&whole) {
         let codec = Some(Codec::Is(row.name.clone()));
-        check(Filter { codecs: codec.into_iter().collect(), only: Some(Only::Files), ..Filter::default() }, &row);
+        check(
+            Filter {
+                codecs: codec.into_iter().collect(),
+                only: Some(Only::Files),
+                ..Filter::default()
+            },
+            &row,
+        );
     }
     for row in report::by_age(&whole, NOW).iter().filter(|r| r.files > 0) {
         let age = Age::of_row(&row.name);

@@ -24,6 +24,7 @@ fn pretend(name: &str) -> InstalledApp {
         size: Some(1_000_000),
         installed: "2026-01-02".into(),
         how: How::Command("made-up".into()),
+        icon: String::new(),
     }
 }
 
