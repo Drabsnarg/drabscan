@@ -2,7 +2,7 @@
 
 use crate::index::{Index, NO_DATE, SkipReason, codec, key};
 use crate::text::printable;
-use crate::volumes::is_inside;
+use crate::volumes::{Kind, Volumes, is_inside};
 use std::collections::HashMap;
 
 const DAY: i64 = 86_400;
@@ -20,11 +20,21 @@ pub struct Row {
     pub incomplete: bool,
     /// Holds what fits no other row.
     pub other: bool,
+    /// The folder a project row stands for.
+    pub path: Option<Vec<u8>>,
 }
 
 impl Row {
     fn new(name: impl Into<String>) -> Row {
-        Row { name: name.into(), size: 0, files: 0, newest: None, incomplete: false, other: false }
+        Row {
+            name: name.into(),
+            size: 0,
+            files: 0,
+            newest: None,
+            incomplete: false,
+            other: false,
+            path: None,
+        }
     }
 
     fn other(name: impl Into<String>) -> Row {
@@ -84,10 +94,10 @@ impl Why {
 pub struct Part<'a> {
     pub index: &'a Index,
     pub base: u32,
-    view: usize,
+    pub(crate) view: usize,
     /// The folder names between the view and `base`. Not empty when a folder
     /// was scanned again by itself after the scan around it.
-    lead: Vec<Vec<u8>>,
+    pub(crate) lead: Vec<Vec<u8>>,
     /// How far each folder is below the view, or `OUTSIDE`.
     depth: Vec<u32>,
 }
@@ -362,7 +372,13 @@ pub fn by_project(selection: &Selection, depth: u32) -> Vec<Row> {
             *places.entry((is_project, key(&path))).or_insert_with(|| {
                 let name = printable(&path);
                 rows.push(if is_project {
-                    Row::new(name)
+                    let mut full = path.clone();
+                    if selection.views.len() == 1 {
+                        let view = &selection.views[part.view];
+                        let view = view.strip_suffix(&[index.separator()]).unwrap_or(view);
+                        full = [view, &path].join(&index.separator());
+                    }
+                    Row { path: Some(full), ..Row::new(name) }
                 } else {
                     Row::other(format!("Other: loose files in {name}"))
                 });
@@ -454,4 +470,47 @@ pub fn archive(
     }
     idle.truncate(count);
     Archive { projects: idle, size, enough: size >= target }
+}
+
+/// What the numbers leave out.
+pub struct Gaps {
+    /// Scans that were stopped before every codec was read.
+    pub stopped_early: Vec<Vec<u8>>,
+    /// Network drives that nobody picked, and what each is connected to.
+    pub network: Vec<(Vec<u8>, String)>,
+    pub online_only: usize,
+    pub unread: usize,
+}
+
+/// Asked about one folder, only drives inside it matter; asked about
+/// everything, so do the other network drives of this computer.
+pub fn gaps(chosen: &Selection, volumes: &Volumes, picked_one: bool) -> Gaps {
+    let mut gaps =
+        Gaps { stopped_early: Vec::new(), network: Vec::new(), online_only: 0, unread: 0 };
+    for part in &chosen.parts {
+        for skipped in part.index.skipped.iter().filter(|s| part.has_dir(s.dir)) {
+            match skipped.reason {
+                SkipReason::Network => {
+                    gaps.network.push((skipped.path.clone(), skipped.source.clone()));
+                }
+                SkipReason::InCloud => gaps.online_only += 1,
+                SkipReason::System => {}
+            }
+        }
+        gaps.unread += part.index.unread.iter().filter(|u| part.has_dir(u.dir)).count();
+        if part.index.interrupted {
+            gaps.stopped_early.push(part.index.root.clone());
+        }
+    }
+    if !picked_one {
+        for drive in volumes.drives.iter().filter(|d| d.kind == Kind::Network) {
+            let path = drive.path.as_os_str().as_encoded_bytes().to_vec();
+            gaps.network.push((path, drive.source.clone()));
+        }
+    }
+    let scanned = |path: &[u8]| chosen.parts.iter().any(|p| p.index.covers(path));
+    gaps.network.retain(|(path, source)| !scanned(path) && !scanned(source.as_bytes()));
+    gaps.network.sort();
+    gaps.network.dedup();
+    gaps
 }

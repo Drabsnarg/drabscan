@@ -33,6 +33,9 @@ pub struct Options<'a> {
     pub old: Option<&'a Index>,
     /// Open every media file, even if it looks unchanged.
     pub recheck: bool,
+    /// Set this to stop the scan. Stopped while listing, it ends in an error;
+    /// stopped while reading codecs, what is known so far is returned.
+    pub cancel: Option<&'a AtomicBool>,
     /// How many folders or files are read at once. Most of a network scan is
     /// waiting for answers, so this is about overlap and not processor cores.
     pub readers: usize,
@@ -51,6 +54,7 @@ impl<'a> Options<'a> {
             changes: None,
             old: None,
             recheck: false,
+            cancel: None,
             readers: 8,
             checkpoint: None,
             checkpoint_every: Duration::from_secs(15),
@@ -265,7 +269,8 @@ fn walk(options: &mut Options, guard: &Guard, root: &Path, builder: Builder) -> 
         full: false,
     });
     let changed = Condvar::new();
-    let finished = |w: &Walk| w.full || (w.busy == 0 && w.queue.is_empty());
+    let cancel = options.cancel;
+    let finished = |w: &Walk| w.full || stopped(cancel) || (w.busy == 0 && w.queue.is_empty());
 
     std::thread::scope(|scope| {
         for _ in 0..options.readers.max(1) {
@@ -304,12 +309,21 @@ fn walk(options: &mut Options, guard: &Guard, root: &Path, builder: Builder) -> 
                 walk = changed.wait_timeout(walk, TICK).unwrap().0;
             }
         }
+        // Wakes the readers that wait for work which is not coming.
+        changed.notify_all();
     });
+    if stopped(cancel) {
+        return Err(io::Error::other("the scan was cancelled"));
+    }
     let walk = shared.into_inner().unwrap();
     if walk.full {
         return Err(io::Error::other("this folder holds more files than one index can"));
     }
     Ok(walk)
+}
+
+fn stopped(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|c| c.load(Ordering::Relaxed))
 }
 
 impl Walk {
@@ -603,17 +617,19 @@ fn read_codecs(
     let mut last_progress = Instant::now();
 
     let next = AtomicUsize::new(0);
-    let left_out = AtomicBool::new(false);
+    let cancel = options.cancel;
+    let mut read = 0;
     let total = to_open.len();
     let (send, results) = mpsc::sync_channel(1024);
     std::thread::scope(|scope| {
         for _ in 0..options.readers.clamp(1, total) {
             let send = send.clone();
-            let (next, to_open, left_out) = (&next, &to_open, &left_out);
+            let (next, to_open) = (&next, &to_open);
             scope.spawn(move || {
-                while let Some((file, path)) = to_open.get(next.fetch_add(1, Ordering::Relaxed)) {
+                while !stopped(cancel)
+                    && let Some((file, path)) = to_open.get(next.fetch_add(1, Ordering::Relaxed))
+                {
                     if !guard.may_open(path) {
-                        left_out.store(true, Ordering::Relaxed);
                         continue;
                     }
                     let codec = File::open(path)
@@ -627,6 +643,7 @@ fn read_codecs(
         }
         drop(send);
         for (done, (file, codec)) in results.iter().enumerate() {
+            read += 1;
             index.files.codec[file] = match codec {
                 Ok(Some(name)) => index.codec_number(&name),
                 Ok(None) => codec::UNKNOWN,
@@ -643,7 +660,8 @@ fn read_codecs(
             }
         }
     });
-    index.interrupted = left_out.into_inner();
+    // Cancelled, or left out because a drive changed.
+    index.interrupted = read < total;
 }
 
 /// Gives frame sequences their codec, which the file name alone decides.

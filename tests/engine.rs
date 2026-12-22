@@ -1,0 +1,228 @@
+//! What the window needs from the engine: the ring, the scan rules, exports.
+
+use drabscan::export;
+use drabscan::index::{Builder, Index, NewFile, Store, codec};
+use drabscan::job::{self, Request};
+use drabscan::log::Log;
+use drabscan::map::{Item, Map};
+use drabscan::report::{self, Selection};
+use drabscan::volumes::Volumes;
+use std::fs;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+fn root() -> &'static str {
+    if cfg!(windows) { r"D:\media" } else { "/made-up/media" }
+}
+
+fn file(b: &mut Builder, dir: u32, name: &str, size: u64) {
+    b.add_file(dir, NewFile { name: name.as_bytes(), size, modified: 0, codec: codec::NOT_MEDIA });
+}
+
+/// Big/(a 600, sub/b 300), Small/c 1, loose 99.
+fn made_up() -> Index {
+    let mut b = Builder::new(root().into(), 1_000);
+    let big = b.add_dir(0, b"Big");
+    let sub = b.add_dir(big, b"sub");
+    let small = b.add_dir(0, b"Small");
+    file(&mut b, 0, "loose", 99);
+    file(&mut b, big, "a", 600);
+    file(&mut b, sub, "b", 300);
+    file(&mut b, small, "c", 1);
+    b.finish()
+}
+
+fn map() -> Map {
+    Map::new(Arc::new(vec![made_up()]))
+}
+
+fn child(map: &Map, at: usize, name: &str) -> usize {
+    map.folders(at).find(|&c| map.name(c) == name).expect(name)
+}
+
+#[test]
+fn every_folder_adds_up() {
+    let map = map();
+    assert_eq!((map.size(0), map.files(0)), (1000, 4));
+    let big = child(&map, 0, "Big");
+    assert_eq!((map.size(big), map.files(big)), (900, 2));
+    assert_eq!(map.size(child(&map, big, "sub")), 300);
+    assert_eq!(map.parent(big), Some(0));
+    assert_eq!(map.parent(0), None);
+}
+
+#[test]
+fn folders_have_full_paths() {
+    let map = map();
+    let sub = child(&map, child(&map, 0, "Big"), "sub");
+    let sep = std::path::MAIN_SEPARATOR;
+    assert_eq!(map.path(sub).unwrap(), format!("{}{sep}Big{sep}sub", root()).into_bytes());
+}
+
+#[test]
+fn two_scans_share_one_centre_without_a_path() {
+    let mut other = Builder::new(if cfg!(windows) { r"E:\x" } else { "/x" }.into(), 2_000);
+    file(&mut other, 0, "d", 1000);
+    let mut other = other.finish();
+    other.drives = vec![b"other".to_vec()];
+    let map = Map::new(Arc::new(vec![made_up(), other]));
+    assert_eq!((map.size(0), map.folders(0).count()), (2000, 2));
+    assert_eq!(map.path(0), None);
+}
+
+#[test]
+fn a_newer_scan_of_a_folder_replaces_it_in_the_ring() {
+    let big = format!("{}{}Big", root(), std::path::MAIN_SEPARATOR);
+    let mut newer = Builder::new(big.into(), 5_000);
+    file(&mut newer, 0, "new", 50);
+    let map = Map::new(Arc::new(vec![made_up(), newer.finish()]));
+    assert_eq!(map.size(0), 150);
+    assert_eq!(map.size(child(&map, 0, "Big")), 50);
+}
+
+#[test]
+fn ring_slices_fill_their_parent_and_merge_the_tiny_ones() {
+    let map = map();
+    let arcs = map.arcs(0, 3, 0.01);
+    let first: Vec<_> = arcs.iter().filter(|a| a.level == 1).collect();
+    // Largest first: Big, then the loose file, then Small, too thin to show alone.
+    assert_eq!(first.len(), 3);
+    assert_eq!((first[0].start, first[0].end), (0.0, 0.9));
+    assert!(matches!(first[1].item, Item::File { .. }));
+    assert_eq!(first[2].item, Item::Rest { folder: 0, count: 1 });
+    assert!((first[2].end - 1.0).abs() < 1e-9);
+    // Inside Big: file a and folder sub, within Big's share of the circle.
+    let second: Vec<_> = arcs.iter().filter(|a| a.level == 2).collect();
+    assert_eq!(second.iter().map(|a| a.size).collect::<Vec<_>>(), [600, 300]);
+    assert!(second.iter().all(|a| a.end <= 0.9 + 1e-9 && a.top == 0));
+    assert_eq!(arcs.iter().filter(|a| a.level == 3).count(), 1);
+}
+
+#[test]
+fn a_file_slice_knows_its_name_and_path() {
+    let map = map();
+    let arcs = map.arcs(0, 1, 0.01);
+    let item = arcs.iter().find(|a| matches!(a.item, Item::File { .. })).unwrap().item;
+    assert_eq!(map.item_name(item), "loose");
+    assert!(map.item_path(item).unwrap().ends_with(b"loose"));
+}
+
+#[test]
+fn an_empty_map_has_no_slices() {
+    let map = Map::new(Arc::new(Vec::new()));
+    assert_eq!(map.size(0), 0);
+    assert!(map.arcs(0, 4, 0.01).is_empty());
+}
+
+#[test]
+fn a_project_row_carries_the_folder_it_stands_for() {
+    let index = made_up();
+    let rows = report::by_project(&Selection::whole(&index), 1);
+    let big = rows.iter().find(|r| r.name == "Big").unwrap();
+    let sep = std::path::MAIN_SEPARATOR;
+    assert_eq!(big.path.as_deref(), Some(format!("{}{sep}Big", root()).as_bytes()));
+    assert_eq!(rows.iter().find(|r| r.other).unwrap().path, None);
+}
+
+#[test]
+fn an_exported_list_opens_safely_in_a_spreadsheet() {
+    let text = export::csv(
+        &["Name", "Bytes"],
+        [vec!["plain".into(), "5".into()], vec!["=cmd,\"x\"".into(), "1".into()]],
+    );
+    assert_eq!(text, "\u{FEFF}Name,Bytes\r\nplain,5\r\n\"'=cmd,\"\"x\"\"\",1\r\n");
+}
+
+#[test]
+fn exporting_never_replaces_a_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let wanted = folder.path().join("list.csv");
+    fs::write(&wanted, "mine").unwrap();
+    let written = export::save_new(&wanted, "new").unwrap();
+    assert_eq!(written, folder.path().join("list (2).csv"));
+    assert_eq!(fs::read_to_string(&wanted).unwrap(), "mine");
+    assert_eq!(fs::read_to_string(written).unwrap(), "new");
+}
+
+struct Scan {
+    keep: tempfile::TempDir,
+}
+
+impl Scan {
+    fn new() -> Scan {
+        let keep = tempfile::tempdir().unwrap();
+        fs::create_dir(keep.path().join("media")).unwrap();
+        fs::write(keep.path().join("media/a.txt"), "abc").unwrap();
+        Scan { keep }
+    }
+
+    fn run(&self, replace: bool, cancel: bool) -> Result<job::Done, job::Failed> {
+        let store = Store { folder: self.keep.path().join("data") };
+        let cancel = AtomicBool::new(cancel);
+        job::scan(
+            &store,
+            &Log::new(store.folder.clone()),
+            Request {
+                path: &self.keep.path().join("media"),
+                recheck: false,
+                readers: 2,
+                replace,
+                cancel: Some(&cancel),
+            },
+            &mut |_| {},
+        )
+    }
+
+    fn saved(&self) -> usize {
+        Store { folder: self.keep.path().join("data") }.load_all().unwrap().0.len()
+    }
+}
+
+#[test]
+fn a_scan_job_saves_what_it_found() {
+    let s = Scan::new();
+    let done = s.run(false, false).unwrap();
+    assert_eq!(done.index.files.len(), 1);
+    assert_eq!(s.saved(), 1);
+}
+
+#[test]
+fn a_cancelled_scan_saves_nothing_and_says_so() {
+    let s = Scan::new();
+    let failed = s.run(false, true).unwrap_err();
+    assert!(failed.cancelled, "{}", failed.message);
+    assert_eq!(s.saved(), 0);
+}
+
+#[test]
+fn a_folder_that_emptied_keeps_its_old_scan_until_told_otherwise() {
+    let s = Scan::new();
+    s.run(false, false).unwrap();
+    fs::remove_file(s.keep.path().join("media/a.txt")).unwrap();
+    assert!(s.run(false, false).unwrap_err().can_replace);
+    assert_eq!(s.run(true, false).unwrap().index.files.len(), 0);
+}
+
+#[test]
+fn a_status_is_given_for_every_drive_without_touching_any() {
+    let rows = job::drive_list(&[], &Volumes::current().unwrap());
+    assert!(!rows.is_empty());
+    assert!(rows.iter().all(|r| r.status == job::Status::NotScanned));
+}
+
+#[test]
+fn a_scan_cancelled_while_reading_codecs_keeps_what_it_has() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let volumes = Volumes::current().unwrap();
+    let cancel = AtomicBool::new(false);
+    // The first save comes after listing and before any file is opened.
+    let mut at_first_save = |_: &Index| cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (index, _) = drabscan::scan::run(drabscan::scan::Options {
+        cancel: Some(&cancel),
+        checkpoint: Some(&mut at_first_save),
+        ..drabscan::scan::Options::new(&fixtures, &volumes)
+    })
+    .unwrap();
+    assert!(index.interrupted);
+    assert!(index.files.codec.contains(&codec::NOT_CHECKED));
+}

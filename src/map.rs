@@ -1,0 +1,258 @@
+//! The scans as one tree of folders with their sizes, and the ring drawn from it.
+
+use crate::index::{Index, key};
+use crate::report::Selection;
+use crate::text::printable;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::Arc;
+
+/// What one slice of the ring stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Item {
+    Folder(usize),
+    File {
+        scan: usize,
+        file: usize,
+    },
+    /// Everything in `folder` too small to draw on its own.
+    Rest {
+        folder: usize,
+        count: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Slice {
+    /// 1 is the ring next to the centre.
+    pub level: usize,
+    /// Parts of a full turn, from 0 to 1.
+    pub start: f64,
+    pub end: f64,
+    pub size: u64,
+    pub item: Item,
+    /// Which level 1 slice this is in, so that a branch can share a colour.
+    pub top: usize,
+}
+
+#[derive(Default)]
+struct Node {
+    parent: Option<usize>,
+    /// The name, or the whole path for a folder that was scanned.
+    name: Vec<u8>,
+    size: u64,
+    files: u64,
+    folders: Vec<usize>,
+    /// The files directly in this folder, by scan.
+    own: Vec<(usize, Range<usize>)>,
+}
+
+pub struct Map {
+    scans: Arc<Vec<Index>>,
+    /// Parents come before their children.
+    nodes: Vec<Node>,
+    /// The folders that stand for a scanned folder, whose name is a whole path.
+    views: Vec<usize>,
+}
+
+/// What stays the same while one ring is worked out.
+struct Ring {
+    total: u64,
+    levels: usize,
+    smallest: f64,
+    slices: Vec<Slice>,
+}
+
+impl Ring {
+    fn turn(&self, size: u64) -> f64 {
+        size as f64 / self.total as f64
+    }
+}
+
+impl Map {
+    pub fn new(scans: Arc<Vec<Index>>) -> Map {
+        let mut map = Map { scans: scans.clone(), nodes: Vec::new(), views: Vec::new() };
+        let selection = Selection::all(&scans);
+        let alone = selection.views.len() == 1;
+        if !alone {
+            map.nodes.push(Node::default());
+        }
+        for view in &selection.views {
+            let id = map.nodes.len();
+            let parent = (!alone).then_some(0);
+            map.nodes.push(Node { parent, name: view.clone(), ..Node::default() });
+            if !alone {
+                map.nodes[0].folders.push(id);
+            }
+            map.views.push(id);
+        }
+        // Two scans can hold the same folder, which is still one folder here.
+        let mut children = HashMap::new();
+        for part in &selection.parts {
+            let index = part.index;
+            let scan = scans.iter().position(|i| std::ptr::eq(i, index)).unwrap_or(0);
+            let mut node_of = vec![None; index.dirs.len()];
+            let mut base = map.views[part.view];
+            for name in &part.lead {
+                base = map.child(&mut children, base, name);
+            }
+            node_of[part.base as usize] = Some(base);
+            for (id, dir) in index.dirs.iter().enumerate().skip(part.base as usize + 1) {
+                if part.has_dir(id as u32)
+                    && let Some(parent) = node_of[dir.parent as usize]
+                {
+                    node_of[id] = Some(map.child(&mut children, parent, &dir.name));
+                }
+            }
+            let mut start = 0;
+            for run in index.files.dir.chunk_by(|a, b| a == b) {
+                let range = start..start + run.len();
+                start = range.end;
+                if let Some(node) = node_of[run[0] as usize] {
+                    let node = &mut map.nodes[node];
+                    for file in range.clone() {
+                        node.size = node.size.saturating_add(index.files.size[file]);
+                    }
+                    node.files += range.len() as u64;
+                    node.own.push((scan, range));
+                }
+            }
+        }
+        for id in (1..map.nodes.len()).rev() {
+            let (size, files) = (map.nodes[id].size, map.nodes[id].files);
+            if let Some(parent) = map.nodes[id].parent {
+                let parent = &mut map.nodes[parent];
+                parent.size = parent.size.saturating_add(size);
+                parent.files += files;
+            }
+        }
+        map
+    }
+
+    fn child(
+        &mut self,
+        children: &mut HashMap<(usize, Vec<u8>), usize>,
+        parent: usize,
+        name: &[u8],
+    ) -> usize {
+        *children.entry((parent, key(name))).or_insert_with(|| {
+            let id = self.nodes.len();
+            let node = Node { parent: Some(parent), name: name.to_vec(), ..Node::default() };
+            self.nodes.push(node);
+            self.nodes[parent].folders.push(id);
+            id
+        })
+    }
+
+    pub fn scans(&self) -> &Arc<Vec<Index>> {
+        &self.scans
+    }
+
+    pub fn size(&self, folder: usize) -> u64 {
+        self.nodes.get(folder).map_or(0, |n| n.size)
+    }
+
+    pub fn files(&self, folder: usize) -> u64 {
+        self.nodes.get(folder).map_or(0, |n| n.files)
+    }
+
+    pub fn parent(&self, folder: usize) -> Option<usize> {
+        self.nodes.get(folder)?.parent
+    }
+
+    pub fn folders(&self, folder: usize) -> impl Iterator<Item = usize> {
+        self.nodes.get(folder).into_iter().flat_map(|n| n.folders.iter().copied())
+    }
+
+    pub fn name(&self, folder: usize) -> String {
+        match self.nodes.get(folder) {
+            Some(node) if !node.name.is_empty() => printable(&node.name),
+            _ => "All scans".into(),
+        }
+    }
+
+    /// `None` for the centre that stands for several scans.
+    pub fn path(&self, folder: usize) -> Option<Vec<u8>> {
+        let mut names = Vec::new();
+        let mut at = folder;
+        while !self.views.contains(&at) {
+            let node = self.nodes.get(at)?;
+            names.push(&*node.name);
+            at = node.parent?;
+        }
+        let mut path = self.nodes.get(at)?.name.clone();
+        let separator = self.scans.first()?.separator();
+        for name in names.iter().rev() {
+            if path.last() != Some(&separator) {
+                path.push(separator);
+            }
+            path.extend_from_slice(name);
+        }
+        Some(path)
+    }
+
+    pub fn item_name(&self, item: Item) -> String {
+        match item {
+            Item::Folder(folder) => self.name(folder),
+            Item::File { scan, file } => printable(self.scans[scan].file_name(file)),
+            Item::Rest { count, .. } => crate::text::count(count, "smaller item"),
+        }
+    }
+
+    /// For the rest of a folder, the folder.
+    pub fn item_path(&self, item: Item) -> Option<Vec<u8>> {
+        match item {
+            Item::Folder(folder) | Item::Rest { folder, .. } => self.path(folder),
+            Item::File { scan, file } => Some(self.scans[scan].file_path(file)),
+        }
+    }
+
+    /// The slices around `focus`, `levels` rings deep. What would be thinner
+    /// than `smallest` of a turn is put together in one slice.
+    pub fn arcs(&self, focus: usize, levels: usize, smallest: f64) -> Vec<Slice> {
+        let mut ring = Ring { total: self.size(focus), levels, smallest, slices: Vec::new() };
+        if ring.total > 0 {
+            self.fill(&mut ring, focus, 1, 0, None);
+        }
+        ring.slices
+    }
+
+    /// `before` is how many bytes of the turn come ahead of this folder.
+    fn fill(&self, ring: &mut Ring, folder: usize, level: usize, before: u64, top: Option<usize>) {
+        let node = &self.nodes[folder];
+        let mut items = Vec::new();
+        let (mut rest, mut rest_count) = (0u64, 0u64);
+        let mut keep = |size: u64, item: Item| {
+            if ring.turn(size) >= ring.smallest {
+                items.push((size, item));
+            } else if size > 0 {
+                rest = rest.saturating_add(size);
+                rest_count += 1;
+            }
+        };
+        for &child in &node.folders {
+            keep(self.nodes[child].size, Item::Folder(child));
+        }
+        for (scan, range) in &node.own {
+            for file in range.clone() {
+                keep(self.scans[*scan].files.size[file], Item::File { scan: *scan, file });
+            }
+        }
+        items.sort_by_key(|&(size, _)| std::cmp::Reverse(size));
+        if rest_count > 0 {
+            items.push((rest, Item::Rest { folder, count: rest_count }));
+        }
+        let mut before = before;
+        for (at, (size, item)) in items.into_iter().enumerate() {
+            let top = top.unwrap_or(at);
+            let (start, end) = (ring.turn(before), ring.turn(before.saturating_add(size)));
+            ring.slices.push(Slice { level, start, end, size, item, top });
+            if let Item::Folder(child) = item
+                && level < ring.levels
+            {
+                self.fill(ring, child, level + 1, before, Some(top));
+            }
+            before = before.saturating_add(size);
+        }
+    }
+}

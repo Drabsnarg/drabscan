@@ -1,17 +1,17 @@
 //! The command line.
 
 use clap::{Parser, Subcommand, ValueEnum};
-use drabscan::index::{Index, NO_DATE, SkipReason, Store};
+use drabscan::index::{Index, NO_DATE, Store};
+use drabscan::job::{self, Event, Request};
 use drabscan::log::Log;
 use drabscan::report::{self, Row, Selection, Why};
-use drabscan::scan::{self, Options, Progress};
+use drabscan::scan::Progress;
 use drabscan::search::Query;
 use drabscan::text::{self, age, count, number, printable, size};
-use drabscan::volumes::{Kind, Volumes, Watcher, plain_bytes, resolve};
+use drabscan::volumes::{Volumes, resolve};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Mutex;
 
 /// Shows what is using your disk space, by codec, project and age.
 ///
@@ -149,12 +149,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<(), Failure> {
     match cli.command {
         Command::Drives => drives(&store, &volumes, out),
         Command::Scan { path: Some(path), recheck, readers, replace } => {
-            let log = Log::new(store.folder.clone());
-            let result = run_scan(&store, &log, &path, recheck, readers as usize, replace, out);
-            if let Err(Failure::Message(reason)) = &result {
-                logged(log.failed(reason));
-            }
-            result
+            run_scan(&store, &path, recheck, readers as usize, replace, out)
         }
         Command::Scan { path: None, .. } => {
             let mut list = Vec::new();
@@ -199,21 +194,14 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<(), Failure> {
 fn drives(store: &Store, volumes: &Volumes, out: &mut impl Write) -> Result<(), Failure> {
     let (indexes, _) = store.load_all()?;
     let now = text::now();
-    let mut rows = Vec::new();
-    for drive in volumes.drives.iter().filter(|d| d.kind != Kind::System) {
-        let path = drive.path.as_os_str().as_encoded_bytes();
-        let on_drive = |i: &&Index| {
-            volumes.containing(&stored_path(&i.typed)).or(volumes.containing(&stored_path(&i.root)))
-                == Some(drive)
-        };
-        let status = match indexes.iter().find(|i| i.covers(path)) {
-            Some(index) => format!("scanned {}", age(now, index.scanned_at)),
-            None if indexes.iter().any(|i| on_drive(&i)) => "partly scanned".into(),
-            None => "not scanned".into(),
-        };
-        let kind = if drive.kind == Kind::Network { "network" } else { "local" };
-        rows.push([printable(path), kind.into(), status, printable(drive.source.as_bytes())]);
-    }
+    let rows: Vec<_> = job::drive_list(&indexes, volumes)
+        .into_iter()
+        .map(|drive| {
+            let kind = if drive.network { "network" } else { "local" };
+            let path = printable(drive.path.as_os_str().as_encoded_bytes());
+            [path, kind.into(), drive.status.words(now), printable(drive.source.as_bytes())]
+        })
+        .collect();
     let width = |at: usize| rows.iter().map(|r| r[at].chars().count()).max().unwrap_or(0);
     let widths = [width(0), width(1), width(2)];
     for [path, kind, status, source] in &rows {
@@ -229,115 +217,55 @@ fn drives(store: &Store, volumes: &Volumes, out: &mut impl Write) -> Result<(), 
     Ok(())
 }
 
-/// Only for comparing: a name that is not valid text loses some detail here.
-fn stored_path(path: &[u8]) -> PathBuf {
-    PathBuf::from(&*String::from_utf8_lossy(path))
-}
-
 // ------------------------------------------------------------------ scan
-
-/// A log that cannot be written is worth a word, but not a failed scan.
-fn logged(result: io::Result<()>) {
-    if let Err(e) = result {
-        let _ = writeln!(io::stderr(), "Could not write to the log: {e}");
-    }
-}
 
 fn run_scan(
     store: &Store,
-    log: &Log,
     typed: &Path,
     recheck: bool,
     readers: usize,
     replace: bool,
     out: &mut impl Write,
 ) -> Result<(), Failure> {
-    let shown = printable(typed.as_os_str().as_encoded_bytes());
-    // Watching starts before the list is read, so no change can fall in between.
-    let watched = Watcher::new().and_then(|watcher| Ok((watcher, Volumes::current()?)));
-    let (watcher, volumes) = match watched {
-        Ok((watcher, volumes)) => (Mutex::new(watcher), &volumes.clone()),
-        Err(e) => return fail(format!("The system did not say which drives it has: {e}")),
-    };
-    let root = match resolve(typed) {
-        Ok(root) => root,
-        Err(e) => return fail(format!("Cannot open {shown}: {e}")),
-    };
-    if volumes.is_network(&root) {
-        writeln!(out, "Scanning {shown}, a network drive, because you picked it.")?;
-        out.flush()?;
-    }
-    let root_bytes = root.as_os_str().as_encoded_bytes();
-    let saved = store.file_for(root_bytes);
-    let old = match Index::load(&saved) {
-        Ok(index) => Some(index),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) if e.kind() == io::ErrorKind::Unsupported => {
-            return fail(format!(
-                "Cannot scan {shown}: {e}. Use that version, or --data for a separate place."
-            ));
-        }
-        Err(e) => {
-            writeln!(out, "Starting over: {e}.")?;
-            None
-        }
-    };
-    // The folder a share is mounted on stays when the share goes, and looks empty.
-    let advice = "The previous scan is kept. If this is right, scan again with --replace";
-    if !replace && old.as_ref().is_some_and(|i| i.network) && !volumes.is_network(&root) {
-        return fail(format!(
-            "{shown} was a network drive before and is not connected now. {advice}."
-        ));
-    }
-    store.remove_leftovers();
-    logged(log.started(&plain_bytes(&root)));
-    let typed = std::path::absolute(typed).unwrap_or(root.clone());
-
     let show_progress = io::stderr().is_terminal();
-    let mut progress = |now: Progress| {
-        let line = match now {
-            Progress::Listing { files, size: bytes } => {
-                format!("Listing files: {}, {}", number(files as u64), size(bytes))
-            }
-            Progress::ReadingCodecs { done, total } => {
-                format!("Reading codecs: {} of {}", number(done as u64), number(total as u64))
-            }
-        };
-        let _ = write!(io::stderr(), "\r{line:<60}");
+    let mut said = Ok(());
+    let mut events = |event: Event| match event {
+        Event::Network(shown) => {
+            said = writeln!(out, "Scanning {shown}, a network drive, because you picked it.")
+                .and_then(|()| out.flush());
+        }
+        Event::StartingOver(reason) => said = writeln!(out, "Starting over: {reason}."),
+        // A log that cannot be written is worth a word, but not a failed scan.
+        Event::LogProblem(e) => {
+            let _ = writeln!(io::stderr(), "Could not write to the log: {e}");
+        }
+        Event::Progress(now) if show_progress => {
+            let line = match now {
+                Progress::Listing { files, size: bytes } => {
+                    format!("Listing files: {}, {}", number(files as u64), size(bytes))
+                }
+                Progress::ReadingCodecs { done, total } => {
+                    format!("Reading codecs: {} of {}", number(done as u64), number(total as u64))
+                }
+            };
+            let _ = write!(io::stderr(), "\r{line:<60}");
+        }
+        Event::Progress(_) => {}
     };
-    // Losing one of these saves costs nothing yet, and the last one reports its error.
-    let mut checkpoint = |index: &Index| drop(store.save(index));
-    let result = scan::run(Options {
-        typed: &typed,
-        changes: Some(&|| watcher.lock().unwrap().changed()),
-        old: old.as_ref(),
-        recheck,
-        readers,
-        checkpoint: Some(&mut checkpoint),
-        progress: show_progress.then_some(&mut progress),
-        ..Options::new(&root, volumes)
-    });
+    let request = Request { path: typed, recheck, readers, replace, cancel: None };
+    let result = job::scan(store, &Log::new(store.folder.clone()), request, &mut events);
     if show_progress {
         let _ = write!(io::stderr(), "\r{:<60}\r", "");
     }
-    let (index, summary) = match result {
+    said?;
+    let job::Done { index, summary, volumes } = match result {
         Ok(done) => done,
-        Err(e) => {
-            let kept = if old.is_some() { " The previous scan is kept." } else { "" };
-            return fail(format!("Cannot scan {shown}: {e}.{kept}"));
+        Err(failed) if failed.can_replace => {
+            let advice = "If this is right, scan again with --replace.";
+            return fail(format!("{} {advice}", failed.message));
         }
+        Err(failed) => return fail(failed.message),
     };
-    if !replace && index.files.is_empty() && old.is_some_and(|i| !i.files.is_empty()) {
-        return fail(format!("{shown} had files before and is empty now. {advice}."));
-    }
-    if let Err(e) = store.save(&index) {
-        return fail(format!(
-            "The scan worked but could not be saved in {}: {e}",
-            store.folder.display()
-        ));
-    }
-
-    logged(log.finished(&index, summary.opened));
 
     writeln!(
         out,
@@ -355,7 +283,7 @@ fn run_scan(
     if index.links > 0 {
         writeln!(out, "Links not followed: {}", number(index.links))?;
     }
-    print_gaps(&Selection::whole(&index), volumes, true, out)?;
+    print_gaps(&Selection::whole(&index), &volumes, true, out)?;
     writeln!(out, "\nNext: drabscan report")?;
     Ok(())
 }
@@ -433,6 +361,7 @@ fn sum(rows: &[Row]) -> Row {
         newest: rows.iter().filter_map(|r| r.newest).max(),
         incomplete: rows.iter().any(|r| r.incomplete),
         other: rows.iter().all(|r| r.other),
+        path: None,
     }
 }
 
@@ -567,37 +496,14 @@ fn print_gaps(
     picked_one: bool,
     out: &mut impl Write,
 ) -> Result<(), Failure> {
-    let mut network = Vec::new();
-    let mut online = 0;
-    let mut unread = 0;
-    for part in &chosen.parts {
-        for skipped in part.index.skipped.iter().filter(|s| part.has_dir(s.dir)) {
-            match skipped.reason {
-                SkipReason::Network => network.push((skipped.path.clone(), skipped.source.clone())),
-                SkipReason::InCloud => online += 1,
-                SkipReason::System => {}
-            }
-        }
-        unread += part.index.unread.iter().filter(|u| part.has_dir(u.dir)).count();
-        if part.index.interrupted {
-            let root = printable(&part.index.root);
-            writeln!(out, "\nThe scan of {root} was stopped early. Scan it again to finish.")?;
-        }
+    let gaps = report::gaps(chosen, volumes, picked_one);
+    for root in &gaps.stopped_early {
+        let root = printable(root);
+        writeln!(out, "\nThe scan of {root} was stopped early. Scan it again to finish.")?;
     }
-    // Asked about everything, so drives elsewhere on this computer matter too.
-    if !picked_one {
-        for drive in volumes.drives.iter().filter(|d| d.kind == Kind::Network) {
-            network
-                .push((drive.path.as_os_str().as_encoded_bytes().to_vec(), drive.source.clone()));
-        }
-    }
-    let scanned = |path: &[u8]| chosen.parts.iter().any(|p| p.index.covers(path));
-    network.retain(|(path, source)| !scanned(path) && !scanned(source.as_bytes()));
-    network.sort();
-    network.dedup();
-    if !network.is_empty() {
+    if !gaps.network.is_empty() {
         writeln!(out, "\nNetwork drives not included, because they were not picked:")?;
-        for (path, source) in &network {
+        for (path, source) in &gaps.network {
             let from = if source.is_empty() {
                 String::new()
             } else {
@@ -624,11 +530,12 @@ fn print_gaps(
             )?,
         }
     }
-    if online > 0 {
-        writeln!(out, "\nStored online only, so not opened: {}.", count(online, "folder"))?;
+    if gaps.online_only > 0 {
+        let folders = count(gaps.online_only as u64, "folder");
+        writeln!(out, "\nStored online only, so not opened: {folders}.")?;
     }
-    if unread > 0 {
-        let folders = count(unread as u64, "folder");
+    if gaps.unread > 0 {
+        let folders = count(gaps.unread as u64, "folder");
         writeln!(
             out,
             "\n{folders} could not be read, so the real total may be larger. List them with: drabscan unread"
