@@ -29,3 +29,7 @@ tempfile = "3"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[workspace]
+members = ["window"]
+default-members = [".", "window"]

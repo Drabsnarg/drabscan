@@ -25,6 +25,37 @@ A command line program with six commands: `drives`, `scan`, `report`, `archive`,
 | Everything is made up, nothing from a workplace | Yes | Samples come from `scripts/make-samples.sh` |
 | Separate review passed, and publishing approved | **No** | Next step |
 
+## The window (release 2, first half), 2026-12-22
+
+`window/` is a second program, `drabscan-window`, built on the same engine. The
+scan rules moved from the command line into `src/job.rs`, so both follow them.
+New in the engine: `map.rs` (the ring), `export.rs` (lists that never replace a
+file) and Cancel. The window never changes files: a right-click offers only open
+folder, copy and export, and a file is shown in its folder, never opened.
+
+| Done check from the plan review | Result | Evidence |
+| --- | --- | --- |
+| Opens from an icon, with no terminal | Not proven | The release program opened on Windows with its window titled drabscan. Nobody has double-clicked it, and there is no shortcut until the installer |
+| Pick a folder or tick a drive, see progress and Cancel | Not proven by hand | Cancel is tested in `tests/engine.rs`. The system's folder picker and the progress line have not been seen on screen |
+| Unticked network drives never read, all three systems | Not proven for the window | Same engine as the command line, which the Linux script checks. No real share on Windows or a Mac yet |
+| Ring goes in and back on a click, name and size on hover | Pass for clicks, hover not proven | `window/tests/window.rs` |
+| View by codec, project and age | Pass | Same tests and pictures |
+| Million files: open under 3 s, search under 0.2 s, under 200 MB | **Fail on memory** | Made-up index, release build: loads in about 0.6 s and searches in under 0.1 s (test harness, warm disk). Memory 201 MB working set, 233 MB peak |
+| Find the biggest project and a named file in under a minute, unaided | Not proven | Needs CJ |
+| Own name, icon and look | Pass | `window/src/icon.rs` |
+| README credit, MIT, made-up pictures only | Pass | |
+| Fresh reviewer passed it, CJ said yes to release | No | |
+| Tests in PowerShell 5.1 and 7 | Pass on this PC | `scripts/test.ps1` |
+| macOS and Linux builds of the window | Not proven | CI was changed to cover it and has not run, as nothing was pushed |
+
+Known limits: with hundreds of folders of a like size the first ring shows the
+120 largest as thin slivers and sums the rest. Memory could come down by reading
+the saved index in pieces instead of whole. The installers must carry the
+licence notices of the libraries and of the fonts built into the window.
+
+Next: a review by a fresh session; then the Windows installer, which needs Inno
+Setup on the build PC.
+
 ## Choices that differ from the plan
 
 - **Codecs are read by our own code, not the MediaInfo library.** This keeps the

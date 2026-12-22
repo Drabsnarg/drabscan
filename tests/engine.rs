@@ -226,3 +226,19 @@ fn a_scan_cancelled_while_reading_codecs_keeps_what_it_has() {
     assert!(index.interrupted);
     assert!(index.files.codec.contains(&codec::NOT_CHECKED));
 }
+
+#[test]
+fn many_equal_folders_still_show_as_a_ring_and_not_one_grey_band() {
+    let mut b = Builder::new(root().into(), 1_000);
+    for project in 0..500 {
+        let dir = b.add_dir(0, format!("p{project}").as_bytes());
+        file(&mut b, dir, "a", 10);
+    }
+    let map = Map::new(Arc::new(vec![b.finish()]));
+    let arcs = map.arcs(0, 2, 0.004);
+    let first: Vec<_> = arcs.iter().filter(|a| a.level == 1).collect();
+    // The largest are drawn however thin, and the others are summed.
+    assert_eq!(first.len(), 121);
+    assert_eq!(first[120].item, Item::Rest { folder: 0, count: 380 });
+    assert!((first[120].end - 1.0).abs() < 1e-9);
+}

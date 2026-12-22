@@ -14,8 +14,8 @@ function Invoke-Checked {
     if ($code -ne 0) { throw "$Program $($Arguments -join ' ') failed with code $code" }
 }
 
-Invoke-Checked cargo @('test', '--locked')
-Invoke-Checked cargo @('build', '--release', '--locked')
+Invoke-Checked cargo @('test', '--workspace', '--locked')
+Invoke-Checked cargo @('build', '--workspace', '--release', '--locked')
 
 # The totals have to match what Windows itself counts, and the output has to
 # survive being captured by either PowerShell.

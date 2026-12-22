@@ -4,9 +4,8 @@ Drabscan is a file scanner that shows drive status in a visually intuitive and
 easily navigable way, including NAS drives if selected, alongside a file index
 that can help manage those files.
 
-> **Not here yet:** the visual part. This first version runs in a terminal and
-> prints tables. There is no window, no installer and no ready-made download, so
-> for now you build it yourself.
+> **Not here yet:** installers and ready-made downloads, so for now you build it
+> yourself.
 
 It shows what is using your disk space by codec, project and age, on Windows,
 macOS and Linux. It is made with video projects on a NAS or network share in mind.
@@ -28,7 +27,7 @@ Answers come from a saved scan, so they do not touch the drive again.
 
 ## Get it
 
-You need [Rust](https://rust-lang.org/tools/install) 1.88 or later and
+You need [Rust](https://rust-lang.org/tools/install) 1.95 or later and
 [Git](https://git-scm.com). On Windows, the Rust installer also offers the
 Microsoft build tools it needs. The same three commands work on all systems:
 
@@ -38,13 +37,33 @@ cd drabscan
 cargo build --release
 ```
 
-The program is one file: `target\release\drabscan.exe` on Windows and
-`target/release/drabscan` on macOS and Linux. Put it wherever you like. It needs
-no administrator rights.
+That makes two programs in `target/release`, each a single file that needs no
+administrator rights (on Windows their names end in `.exe`):
 
-## Run it
+- `drabscan-window` is the window.
+- `drabscan` is the same thing for a terminal.
 
-drabscan runs in a terminal, so double-clicking it only flashes a window. Open a
+## The window
+
+Open `drabscan-window`. Tick a drive and choose "Scan ticked drives", or choose
+"Scan a folder…". A network drive is read only if you tick it or pick a folder
+on it, and a scan can be cancelled.
+
+- **The ring** is your folders, largest first. Click a slice to go into it, and
+  the middle to go back. Point at a slice to see its name and size.
+- **Find** searches names as you type.
+- **Codec, Project and Age** are the three breakdowns.
+- **Archive** suggests which projects to move away to free the space you name.
+- **Left out** lists what was not read.
+
+Right-click a line or a slice to open its folder, copy its path or save the list
+for a spreadsheet. There is nothing that changes, moves or deletes your files,
+and saving a list never replaces a file that is already there.
+
+## In a terminal
+
+The `drabscan` program only runs in a terminal, so double-clicking it flashes a
+window and no more. Open a
 terminal in the folder that holds the program:
 
 - **Windows:** in File Explorer, right-click the folder, choose "Open in

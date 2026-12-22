@@ -1,0 +1,28 @@
+[package]
+name = "drabscan-window"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "The drabscan window: a ring of your folders beside search."
+license = "MIT"
+repository = "https://github.com/Drabsnarg/drabscan"
+publish = false
+
+[dependencies]
+drabscan = { path = ".." }
+eframe = { version = "0.38.1", default-features = false, features = [
+    "accesskit",
+    "default_fonts",
+    "glow",
+    "system_fonts",
+    "wayland",
+    "x11",
+] }
+rfd = "0.18"
+
+[dev-dependencies]
+egui_kittest = { version = "0.38.1", features = ["eframe", "wgpu"] }
+tempfile = "3"
+
+[build-dependencies]
+winresource = "0.1"

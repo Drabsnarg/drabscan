@@ -47,6 +47,9 @@ struct Node {
     own: Vec<(usize, Range<usize>)>,
 }
 
+/// How many of the largest are drawn when thin ones make up most of a folder.
+const AT_LEAST: usize = 120;
+
 pub struct Map {
     scans: Arc<Vec<Index>>,
     /// Parents come before their children.
@@ -208,7 +211,8 @@ impl Map {
     }
 
     /// The slices around `focus`, `levels` rings deep. What would be thinner
-    /// than `smallest` of a turn is put together in one slice.
+    /// than `smallest` of a turn is put together in one slice, unless that would
+    /// hide most of the first ring.
     pub fn arcs(&self, focus: usize, levels: usize, smallest: f64) -> Vec<Slice> {
         let mut ring = Ring { total: self.size(focus), levels, smallest, slices: Vec::new() };
         if ring.total > 0 {
@@ -222,8 +226,10 @@ impl Map {
         let node = &self.nodes[folder];
         let mut items = Vec::new();
         let (mut rest, mut rest_count) = (0u64, 0u64);
+        // The first ring is sorted whole, in case nearly all of it is thin.
+        let thinnest = if level == 1 { 0.0 } else { ring.smallest };
         let mut keep = |size: u64, item: Item| {
-            if ring.turn(size) >= ring.smallest {
+            if size > 0 && ring.turn(size) >= thinnest {
                 items.push((size, item));
             } else if size > 0 {
                 rest = rest.saturating_add(size);
@@ -239,6 +245,18 @@ impl Map {
             }
         }
         items.sort_by_key(|&(size, _)| std::cmp::Reverse(size));
+        if level == 1 {
+            let mut wide = items.partition_point(|&(size, _)| ring.turn(size) >= ring.smallest);
+            // Hundreds of folders of a like size would otherwise be one grey band.
+            let shown = items[..wide].iter().fold(0u64, |sum, &(size, _)| sum.saturating_add(size));
+            if ring.turn(shown) < 0.5 {
+                wide = wide.max(AT_LEAST.min(items.len()));
+            }
+            for (size, _) in items.split_off(wide) {
+                rest = rest.saturating_add(size);
+                rest_count += 1;
+            }
+        }
         if rest_count > 0 {
             items.push((rest, Item::Rest { folder, count: rest_count }));
         }

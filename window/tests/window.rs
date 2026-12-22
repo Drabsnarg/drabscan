@@ -1,0 +1,195 @@
+//! The window as people use it, run without opening one on screen.
+
+use drabscan::index::Store;
+use drabscan_window::app::{App, Tab};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use std::fs;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+struct Setup {
+    keep: tempfile::TempDir,
+}
+
+impl Setup {
+    fn new() -> Setup {
+        let s = Setup { keep: tempfile::tempdir().unwrap() };
+        s.sample("Harbor Film/a.mov", "prores_hq.mov");
+        s.sample("Night Market/b.mp4", "h264.mp4");
+        s
+    }
+
+    fn media(&self) -> PathBuf {
+        self.keep.path().join("media")
+    }
+
+    fn sample(&self, to: &str, sample: &str) {
+        let from = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures").join(sample);
+        let to = self.media().join(to);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::copy(from, to).unwrap();
+    }
+
+    fn window(&self) -> Harness<'static, App> {
+        let store = Store { folder: self.keep.path().join("data") };
+        let mut window = Harness::builder()
+            .with_size([1280.0, 800.0])
+            .build_eframe(move |cc| App::new(cc.egui_ctx.clone(), store));
+        settle(&mut window);
+        window
+    }
+
+    fn scanned(&self) -> Harness<'static, App> {
+        let mut window = self.window();
+        window.state_mut().scan(vec![self.media()], false);
+        settle(&mut window);
+        window
+    }
+}
+
+/// Waits for the background work, then draws.
+fn settle(window: &mut Harness<'static, App>) {
+    let start = Instant::now();
+    loop {
+        window.step();
+        if !window.state().busy() {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "still busy");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    window.run_steps(3);
+}
+
+#[test]
+fn a_new_window_offers_drives_and_has_ticked_none() {
+    let s = Setup::new();
+    let window = s.window();
+    window.get_by_label("Scan a folder…");
+    window.get_by_label("Scan ticked drives");
+    assert!(window.state().ticked().is_empty());
+}
+
+#[test]
+fn a_scan_fills_the_ring_and_the_lists() {
+    let s = Setup::new();
+    let mut window = s.scanned();
+    assert_eq!(window.state().files_shown(), 2);
+    window.get_by_label("Project").click();
+    window.run_steps(3);
+    window.get_by_label_contains("Harbor Film");
+    window.get_by_label("Codec").click();
+    window.run_steps(3);
+    window.get_by_label_contains("ProRes");
+}
+
+#[test]
+fn typing_a_name_finds_it() {
+    let s = Setup::new();
+    let mut window = s.scanned();
+    window.state_mut().show(Tab::Find);
+    window.run_steps(2);
+    window.get_by_label("Name").focus();
+    window.run_steps(2);
+    window.get_by_label("Name").type_text("a.mov");
+    window.run_steps(2);
+    settle(&mut window);
+    assert_eq!(window.state().found(), 1);
+}
+
+#[test]
+fn a_right_click_offers_folder_copy_and_export_but_nothing_that_changes_files() {
+    let s = Setup::new();
+    let mut window = s.scanned();
+    window.state_mut().show(Tab::Project);
+    window.run_steps(2);
+    window.get_by_label_contains("Harbor Film").click_secondary();
+    window.run_steps(3);
+    window.get_by_label("Open folder");
+    window.get_by_label("Copy path");
+    window.get_by_label("Export this list…");
+    for word in ["Delete", "Rename", "Move"] {
+        assert!(window.query_by_label_contains(word).is_none(), "{word}");
+    }
+}
+
+#[test]
+fn the_list_on_screen_can_be_saved() {
+    let s = Setup::new();
+    let mut window = s.scanned();
+    window.state_mut().show(Tab::Project);
+    window.run_steps(2);
+    let to = s.keep.path().join("projects.csv");
+    window.state_mut().export_to(&to);
+    settle(&mut window);
+    let text = fs::read_to_string(to).unwrap();
+    assert!(text.contains("Harbor Film") && text.contains("Night Market"), "{text}");
+}
+
+#[test]
+fn saved_scans_are_there_when_the_window_opens_again() {
+    let s = Setup::new();
+    drop(s.scanned());
+    assert_eq!(s.window().state().files_shown(), 2);
+}
+
+/// Draws the window to a picture, for looking at. Needs a graphics adapter:
+/// `DRABSCAN_SHOT=out.png cargo test -p drabscan-window -- --ignored`
+#[test]
+#[ignore]
+fn picture() {
+    let out = std::env::var_os("DRABSCAN_SHOT").expect("set DRABSCAN_SHOT");
+    let data = std::env::var_os("DRABSCAN_SHOT_DATA").expect("set DRABSCAN_SHOT_DATA");
+    let tab = std::env::var("DRABSCAN_SHOT_TAB").unwrap_or_default();
+    let store = Store { folder: data.into() };
+    let start = Instant::now();
+    let mut window = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .wgpu()
+        .build_eframe(move |cc| App::new(cc.egui_ctx.clone(), store));
+    settle(&mut window);
+    println!("opened in {:?}", start.elapsed());
+    match &*tab {
+        "codec" => window.state_mut().show(Tab::Codec),
+        "find" => {
+            window.state_mut().show(Tab::Find);
+            window.run_steps(2);
+            window.get_by_label("Name").focus();
+            window.run_steps(2);
+            window.get_by_label("Name").type_text("P0007_footage");
+            let start = Instant::now();
+            window.run_steps(2);
+            settle(&mut window);
+            println!("searched in {:?}, {} found", start.elapsed(), window.state().found());
+        }
+        "menu" => {
+            window.state_mut().show(Tab::Project);
+            window.run_steps(2);
+            window.get_all_by_label_contains("Project 0").next().unwrap().click_secondary();
+        }
+        _ => {}
+    }
+    window.run_steps(4);
+    window.render().unwrap().save(out).unwrap();
+}
+
+#[test]
+fn a_click_goes_into_a_slice_and_the_middle_goes_back() {
+    let s = Setup::new();
+    let mut window = s.scanned();
+    let top = window.state().focus_name();
+    let click = |window: &mut Harness<'static, App>, level| {
+        // Just past the top of the ring, where the largest slice starts.
+        let at = window.state().ring_point(0.01, level).unwrap();
+        window.hover_at(at);
+        window.step();
+        window.drag_at(at);
+        window.drop_at(at);
+        window.run_steps(3);
+    };
+    click(&mut window, 1);
+    assert_eq!(window.state().focus_name(), "Harbor Film");
+    click(&mut window, 0);
+    assert_eq!(window.state().focus_name(), top);
+}
