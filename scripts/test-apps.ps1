@@ -38,7 +38,9 @@ try {
     $suite = Join-Path $work 'Suite'
     New-Entry 'Uninstall\old' @{ DisplayName = 'Suite Editor'; InstallLocation = $suite }
     New-Entry 'Uninstall\new' @{ DisplayName = 'Suite Mixer'; InstallLocation = $suite }
-    New-Entry 'Run' @{ Painter = "`"$exe`" /tray"; Ghost = 'C:\no such folder\ghost.exe -x' }
+    # A drive letter nothing uses stands in for a drive that is unplugged.
+    $free = [string]([char[]](90..68) | Where-Object { "$_`:\" -notin [IO.Directory]::GetLogicalDrives() } | Select-Object -First 1)
+    New-Entry 'Run' @{ Painter = "`"$exe`" /tray"; Ghost = 'C:\no such folder\ghost.exe -x'; Away = "$free`:\tools\away.exe" }
 
     $data = New-Object byte[] 72
     [BitConverter]::GetBytes([int]3).CopyTo($data, 4)
@@ -74,6 +76,8 @@ try {
     Check 'startup entry with its program present' 'False' ($run | Where-Object Name -eq 'Painter').TargetMissing
     Check 'startup entry whose program is gone' 'True' ($run | Where-Object Name -eq 'Ghost').TargetMissing
 
+    Check 'a program on a drive that is not there is not called missing' '' ($run | Where-Object Name -eq 'Away').TargetMissing
+
     $d = @(Import-Csv (Join-Path $out 'desktop.csv'))
     Check 'every desktop item is listed' 3 $d.Count
     Check 'broken shortcut is flagged' 'True' ($d | Where-Object Name -eq 'Broken.lnk').TargetMissing
@@ -83,6 +87,7 @@ try {
 
     $md = Get-Content -Raw (Join-Path $out 'apps.md')
     Check 'summary lists the app' $true ($md -match 'Paint Demo')
+    Check 'summary warns that a launch date can be older than the truth' $true ($md -match 'can be older than the real last use')
 }
 finally {
     if (Test-Path $reg) { Remove-Item -Path $reg -Recurse -Force }

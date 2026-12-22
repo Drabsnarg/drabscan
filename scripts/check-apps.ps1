@@ -28,7 +28,8 @@ $shell = New-Object -ComObject WScript.Shell
 function Test-Missing([string]$Path) {
     if ($Path -notmatch '^[A-Za-z]:\\') { return '' }
     try {
-        if ((New-Object IO.DriveInfo $Path.Substring(0, 1)).DriveType -eq 'Network') { return '' }
+        $drive = New-Object IO.DriveInfo $Path.Substring(0, 1)
+        if ($drive.DriveType -eq 'Network' -or -not $drive.IsReady) { return '' }
         return -not (Test-Path -LiteralPath $Path)
     } catch { return '' }
 }
@@ -151,7 +152,8 @@ function ConvertTo-Cell($Value) { ([string]$Value) -replace '\|', '/' -replace '
 $md = @(
     '# Apps on this computer', ''
     "Made $(Get-Date -Format 'yyyy-MM-dd HH:mm'). Nothing was changed or uninstalled."
-    'A blank "Last launched" means Windows has no record for this user, not that the app is unused. A blank size means the app did not report one.', ''
+    'A blank "Last launched" means Windows has no record for this user, not that the app is unused. A blank size means the app did not report one.'
+    'Windows does not record every way of starting a program, so a date can be older than the real last use.', ''
     "## Apps ($($apps.Count)), largest first", ''
     '| App | Publisher | Size MB | Installed | Last launched | Kind |', '|---|---|---|---|---|---|'
     $apps | Sort-Object @{ e = { if ($_.SizeMB -eq '') { -1 } else { [double]$_.SizeMB } }; Descending = $true }, Name | ForEach-Object {
