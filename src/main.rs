@@ -2,11 +2,12 @@
 
 use clap::{Parser, Subcommand, ValueEnum};
 use drabscan::index::{Index, NO_DATE, SkipReason, Store};
+use drabscan::log::Log;
 use drabscan::report::{self, Row, Selection};
 use drabscan::scan::{self, Options, Progress};
 use drabscan::search::Query;
 use drabscan::text::{self, age, count, number, printable, size};
-use drabscan::volumes::{Kind, Volumes, Watcher, resolve};
+use drabscan::volumes::{Kind, Volumes, Watcher, plain_bytes, resolve};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -148,7 +149,12 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<(), Failure> {
     match cli.command {
         Command::Drives => drives(&store, &volumes, out),
         Command::Scan { path: Some(path), recheck, readers, replace } => {
-            run_scan(&store, &path, recheck, readers as usize, replace, out)
+            let log = Log::new(store.folder.clone());
+            let result = run_scan(&store, &log, &path, recheck, readers as usize, replace, out);
+            if let Err(Failure::Message(reason)) = &result {
+                logged(log.failed(reason));
+            }
+            result
         }
         Command::Scan { path: None, .. } => {
             let mut list = Vec::new();
@@ -230,8 +236,16 @@ fn stored_path(path: &[u8]) -> PathBuf {
 
 // ------------------------------------------------------------------ scan
 
+/// A log that cannot be written is worth a word, but not a failed scan.
+fn logged(result: io::Result<()>) {
+    if let Err(e) = result {
+        let _ = writeln!(io::stderr(), "Could not write to the log: {e}");
+    }
+}
+
 fn run_scan(
     store: &Store,
+    log: &Log,
     typed: &Path,
     recheck: bool,
     readers: usize,
@@ -276,6 +290,7 @@ fn run_scan(
         ));
     }
     store.remove_leftovers();
+    logged(log.started(&plain_bytes(&root)));
     let typed = std::path::absolute(typed).unwrap_or(root.clone());
 
     let show_progress = io::stderr().is_terminal();
@@ -321,6 +336,8 @@ fn run_scan(
             store.folder.display()
         ));
     }
+
+    logged(log.finished(&index, summary.opened));
 
     writeln!(
         out,

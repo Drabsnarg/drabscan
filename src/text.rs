@@ -81,6 +81,23 @@ pub fn age(now: i64, then: i64) -> String {
     }
 }
 
+/// Seconds since 1970 as `2026-12-22 04:45:08`, in universal time.
+pub fn utc(seconds: i64) -> String {
+    let (days, time) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+    // Counts from 1 March 0000, which puts the leap day at the end of a year.
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let day = days.rem_euclid(146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let day = day - (153 * month + 2) / 5 + 1;
+    let (month, next) = if month < 10 { (month + 3, 0) } else { (month - 9, 1) };
+    let year = era * 400 + year + next;
+    let (hour, minute, second) = (time / 3600, time / 60 % 60, time % 60);
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
+}
+
 /// `1234567` as `1,234,567`.
 pub fn number(n: u64) -> String {
     let digits = n.to_string();
@@ -155,6 +172,16 @@ mod tests {
         assert_eq!(age(90 * day, 0), "3 months ago");
         assert_eq!(age(1100 * day, 0), "3.0 years ago");
         assert_eq!(age(0, 9 * day), "in the future");
+    }
+
+    #[test]
+    fn dates_in_universal_time() {
+        assert_eq!(utc(0), "1970-01-01 00:00:00");
+        assert_eq!(utc(-1), "1969-12-31 23:59:59");
+        assert_eq!(utc(951_782_400), "2000-02-29 00:00:00");
+        assert_eq!(utc(1_709_251_199), "2024-02-29 23:59:59");
+        assert_eq!(utc(4_107_542_400), "2100-03-01 00:00:00");
+        assert_eq!(utc(1_798_761_599), "2026-12-31 23:59:59");
     }
 
     #[test]

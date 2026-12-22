@@ -108,24 +108,30 @@ drabscan saves one file per scanned folder, about 50 MB for a million files:
 
 `--data` picks another folder. While it saves, a temporary file sits beside the
 real one. If a scan is killed at that moment, a later scan removes the leftover
-once it is an hour old. drabscan writes no log and leaves nothing anywhere else.
+once it is an hour old. It leaves nothing anywhere else.
+
+The same folder holds a log, `drabscan.log`, for finding out what went wrong. It
+records when each scan ran, which folder it scanned, what it skipped and what it
+could not read. It contains folder names, so look it over before you share it. It
+is never sent anywhere. At 1 MB it becomes `drabscan.old.log` and a new one
+starts, so the two stay near 2 MB.
 
 ## Remove it
 
 There is no uninstaller yet, because there is no installer. drabscan adds only
-the program and its saved scans to your computer, so removing those two removes
+the program and one data folder to your computer, so removing those two removes
 everything. Your own files are not affected.
 
 1. Delete the program, and the `drabscan` folder you built it in.
-2. Delete the folder with the saved scans:
+2. Delete the data folder, which holds the saved scans and the log:
    - **Windows:** press Windows+R, enter `%LOCALAPPDATA%`, and delete the
      `drabscan` folder there.
    - **macOS:** in Finder choose Go > Go to Folder, enter
      `~/Library/Application Support`, and move the `drabscan` folder to the Trash.
    - **Linux:** open `~/.local/share` in your file manager and delete the
      `drabscan` folder. If you have set `XDG_DATA_HOME`, look there instead.
-3. If you used `--data` or set `DRABSCAN_DATA`, delete the `.drabscan` files in
-   that folder too.
+3. If you used `--data` or set `DRABSCAN_DATA`, delete the `.drabscan` and
+   `.log` files in that folder too.
 
 Rust and Git are separate programs. Remove them only if nothing else needs them.
 

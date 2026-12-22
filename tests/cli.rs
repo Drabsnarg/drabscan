@@ -210,7 +210,8 @@ fn unread_lists_every_folder() {
 }
 
 fn index_file(s: &Setup) -> std::path::PathBuf {
-    fs::read_dir(s.keep.path().join("data")).unwrap().next().unwrap().unwrap().path()
+    let mut files = fs::read_dir(s.keep.path().join("data")).unwrap().map(|e| e.unwrap().path());
+    files.find(|p| p.extension().is_some_and(|e| e == "drabscan")).unwrap()
 }
 
 /// What an unmounted share looks like: its folder is there, and empty.
@@ -280,7 +281,82 @@ fn files_left_by_a_killed_scan_are_cleaned_up_and_nothing_else_is() {
         format!("{name}.tmp4243"),
         format!("{name}.tmpx"),
         "notes.tmp1".into(),
+        "drabscan.log".into(),
     ];
     want.sort();
     assert_eq!(left, want);
+}
+
+fn log(s: &Setup) -> String {
+    fs::read_to_string(s.keep.path().join("data/drabscan.log")).unwrap()
+}
+
+#[test]
+fn the_log_says_what_was_scanned_and_how_it_went() {
+    let s = scanned();
+    let text = log(&s);
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert!(lines[0].contains("UTC  scan started: ") && lines[0].contains("media"), "{text}");
+    assert!(lines[1].contains("scan finished: ") && lines[1].contains("3 files"), "{text}");
+    s.ok(&["report"]);
+    s.ok(&["find", "harbor"]);
+    assert_eq!(log(&s), text, "only scans are logged");
+}
+
+#[test]
+fn the_log_records_scans_that_fail() {
+    let s = scanned();
+    fs::remove_dir_all(s.media()).unwrap();
+    s.run(&["scan", "media"]);
+    assert!(log(&s).lines().last().unwrap().contains("scan failed: "), "{}", log(&s));
+}
+
+#[test]
+fn the_log_stays_small() {
+    let s = scanned();
+    let data = s.keep.path().join("data");
+    let filler = "an old line\n".repeat(100_000);
+    fs::write(data.join("drabscan.old.log"), "the oldest").unwrap();
+    fs::write(data.join("drabscan.log"), &filler).unwrap();
+    s.ok(&["scan", "media"]);
+    assert_eq!(fs::read_to_string(data.join("drabscan.old.log")).unwrap(), filler);
+    assert_eq!(log(&s).lines().count(), 2);
+}
+
+/// A log is worth less than a scan.
+#[test]
+fn a_log_that_cannot_be_written_does_not_stop_a_scan() {
+    let s = Setup::new();
+    s.write("a.txt", b"x");
+    fs::create_dir_all(s.keep.path().join("data/drabscan.log")).unwrap();
+    let out = s.run(&["scan", "media"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("log"), "{out:?}");
+    assert!(s.ok(&["report"]).contains("1 file"));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_log_lists_errors_up_to_a_limit() {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("running as root, which can read everything: nothing tested");
+        return;
+    }
+    let s = Setup::new();
+    let mode = |n: usize, mode| {
+        let dir = s.media().join(format!("locked\n{n}"));
+        fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for n in 0..150 {
+        s.write(&format!("locked\n{n}/x"), b"x");
+        mode(n, 0o0);
+    }
+    s.ok(&["scan", "media"]);
+    (0..150).for_each(|n| mode(n, 0o755));
+    let text = log(&s);
+    assert_eq!(text.matches("could not read: ").count(), 100, "{text}");
+    assert!(text.contains("could not read 50 more"), "{text}");
+    assert!(text.lines().all(|l| l.contains(" UTC  ")), "a name cannot fake a line: {text}");
 }

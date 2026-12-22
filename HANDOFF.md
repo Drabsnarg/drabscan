@@ -49,7 +49,7 @@ formats (FLV, W64, raw DV, H.264 in VOB), and smaller ones.
    skip the share and count `/Users` once.
 4. A `main` branch for reviewed work. The first branch pushed became the default.
 5. Release 2 brings the installers. Each needs a real uninstaller that removes the
-   program and offers to remove the saved scans.
+   program and offers to remove the saved scans and the log.
 
 ## Open risks
 
