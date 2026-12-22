@@ -1,0 +1,40 @@
+name: Tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - if: runner.os == 'Linux'
+        name: Network drives stay untouched until picked
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq sshfs openssh-server strace
+          cargo build --release --locked
+          chmod o+x "$HOME"
+          sudo scripts/check-network-linux.sh target/release/drabscan "$USER"
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows PowerShell 5.1 and PowerShell 7
+        shell: [powershell, pwsh]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - if: matrix.shell == 'powershell'
+        shell: powershell
+        run: ./scripts/test.ps1
+      - if: matrix.shell == 'pwsh'
+        shell: pwsh
+        run: ./scripts/test.ps1

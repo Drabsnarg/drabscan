@@ -1,0 +1,47 @@
+//! Lists drive letters. Windows already knows which are network drives.
+
+use super::{Drive, Kind};
+use std::io;
+use windows_sys::Win32::Foundation::NO_ERROR;
+use windows_sys::Win32::NetworkManagement::WNet::WNetGetConnectionW;
+use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+
+// From winbase.h.
+const DRIVE_NO_ROOT_DIR: u32 = 1;
+const DRIVE_REMOTE: u32 = 4;
+
+pub fn drives() -> io::Result<Vec<Drive>> {
+    let letters = unsafe { GetLogicalDrives() };
+    if letters == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut found = Vec::new();
+    for bit in 0..26u8 {
+        if letters & 1 << bit == 0 {
+            continue;
+        }
+        let root = format!("{}:\\", (b'A' + bit) as char);
+        let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
+        // SAFETY: `wide` ends with a zero.
+        let kind = match unsafe { GetDriveTypeW(wide.as_ptr()) } {
+            DRIVE_NO_ROOT_DIR => continue,
+            DRIVE_REMOTE => Kind::Network,
+            _ => Kind::Local,
+        };
+        let source = if kind == Kind::Network { share_of(&root[..2]) } else { None };
+        found.push(Drive { path: root.into(), kind, source: source.unwrap_or_default() });
+    }
+    Ok(found)
+}
+
+/// The share behind a mapped letter such as `Z:`. Answered from Windows' own
+/// list, so it works while the server is off.
+fn share_of(letter: &str) -> Option<String> {
+    let name: Vec<u16> = letter.encode_utf16().chain([0]).collect();
+    let mut share = [0u16; 1024];
+    let mut len = share.len() as u32;
+    // SAFETY: `name` ends with a zero and `len` is the size of `share`.
+    let result = unsafe { WNetGetConnectionW(name.as_ptr(), share.as_mut_ptr(), &mut len) };
+    let end = share.iter().position(|&c| c == 0)?;
+    (result == NO_ERROR && end > 0).then(|| String::from_utf16_lossy(&share[..end]))
+}

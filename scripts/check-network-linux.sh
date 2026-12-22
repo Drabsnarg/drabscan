@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Checks the network drive rules on Linux against real mounts.
+#
+# Mounts two made-up shares with sshfs inside a local folder, then records every
+# file the program opens. Needs root, sshfs, sshd and strace, and a normal
+# account to scan with:
+#
+#     sudo scripts/check-network-linux.sh target/release/drabscan <account>
+set -euo pipefail
+program=$(realpath "$1")
+account=$2
+work=$(mktemp -d)
+sshd_pid=
+cleanup() {
+  for share in "$work"/disk/mnt/*; do fusermount3 -u "$share" 2>/dev/null || umount "$share" 2>/dev/null || true; done
+  [ -z "$sshd_pid" ] || kill "$sshd_pid" 2>/dev/null || true
+  mountpoint -q "$work/disk/mnt/one" || mountpoint -q "$work/disk/mnt/two" || rm -rf "$work"
+}
+trap cleanup EXIT
+
+samples=$(cd "$(dirname "$0")/../tests/fixtures" && pwd)
+mkdir -p "$work"/{one/Harbor,two/Market,disk/local,disk/mnt/one,disk/mnt/two,data}
+cp "$samples"/prores_hq.mov "$samples"/dnxhr_hq.mov "$work/one/Harbor/"
+cp "$samples"/h264.mp4 "$work/two/Market/"
+cp "$samples"/hevc.mp4 "$work/disk/local/"
+chmod 755 "$work"; chown -R "$account" "$work"/{data,disk}
+
+ssh-keygen -q -t ed25519 -N '' -f "$work/host"; ssh-keygen -q -t ed25519 -N '' -f "$work/key"
+cp "$work/key.pub" "$work/allowed"; chmod 600 "$work/allowed"
+mkdir -p /run/sshd
+"$(command -v sshd)" -D -p 42022 -h "$work/host" -o ListenAddress=127.0.0.1 -o StrictModes=no \
+  -o "AuthorizedKeysFile=$work/allowed" -o "Subsystem=sftp internal-sftp" -o PidFile=none \
+  -o PermitRootLogin=yes -o UsePAM=no 2>"$work/sshd.log" &
+sshd_pid=$!
+for _ in $(seq 50); do (: </dev/tcp/127.0.0.1/42022) 2>/dev/null && break; sleep 0.1; done
+for share in one two; do
+  sshfs "root@127.0.0.1:$work/$share" "$work/disk/mnt/$share" -p 42022 -o allow_other \
+    -o "IdentityFile=$work/key,StrictHostKeyChecking=no,UserKnownHostsFile=/dev/null,LogLevel=ERROR"
+done
+
+as_user() { runuser -u "$account" -- env DRABSCAN_DATA="$work/data" "$@"; }
+traced() { local log=$1; shift; as_user strace -f -qq -e trace=file,getdents64 -o "$work/data/$log" "$program" "$@"; }
+check() { if eval "$2"; then echo "PASS  $1"; else echo "FAIL  $1"; failed=1; fi; }
+failed=
+mnt=$work/disk/mnt
+
+traced drives drives >"$work/drives.txt"
+check "both shares are listed as not scanned" '[ "$(grep -c "disk/mnt/.*network *not scanned" "$work/drives.txt")" = 2 ]'
+check "listing drives touches neither share" '! grep -q "\"$mnt" "$work/data/drives"'
+
+traced local scan "$work/disk" >"$work/local.txt"
+check "scanning the local folder finds only the local file" 'grep -q "^1 file," "$work/local.txt"'
+check "it names both shares as not included" 'grep -q "$mnt/one" "$work/local.txt" && grep -q "$mnt/two" "$work/local.txt"'
+check "it asks nothing of either share" '! grep -Eq "\"$mnt/(one|two)" "$work/data/local"'
+
+traced picked scan "$mnt/one" >"$work/picked.txt"
+check "a picked share is scanned" 'grep -q "^2 files," "$work/picked.txt"'
+check "the other share stays untouched" '! grep -q "\"$mnt/two" "$work/data/picked"'
+check "it opens both media files" '[ "$(grep -Ec "openat.*Harbor/.*(mov|mp4)\"" "$work/data/picked")" = 2 ]'
+
+traced again scan "$mnt/one" >"$work/again.txt"
+check "a second scan opens no media files" '! grep -Eq "openat.*Harbor/.*(mov|mp4)\"" "$work/data/again"'
+
+traced report report >"$work/report.txt"
+check "the report touches no share" '! grep -Eq "\"$mnt/(one|two)" "$work/data/report"'
+check "the report names the share it leaves out" 'grep -A3 "not included" "$work/report.txt" | grep -q "$mnt/two" && ! grep -A3 "not included" "$work/report.txt" | grep -q "$mnt/one "'
+as_user "$program" drives >"$work/after.txt"
+check "the drive list shows one scanned and one not" 'grep -q "mnt/one .*scanned just now" "$work/after.txt" && grep -q "mnt/two .*not scanned" "$work/after.txt"'
+[ -z "$failed" ] || { tail -n +1 "$work"/*.txt; exit 1; }

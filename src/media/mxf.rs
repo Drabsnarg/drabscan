@@ -15,7 +15,8 @@ const PICTURE_CODING: u16 = 0x3201;
 const ESSENCE_CONTAINER: u16 = 0x3004;
 
 pub fn probe(src: &mut Source) -> io::Result<Option<String>> {
-    let header = [0x06, 0x0E, 0x2B, 0x34, 0x02, 0x05, 0x01, 0x01, 0x0D, 0x01, 0x02, 0x01, 0x01, 0x02];
+    let header =
+        [0x06, 0x0E, 0x2B, 0x34, 0x02, 0x05, 0x01, 0x01, 0x0D, 0x01, 0x02, 0x01, 0x01, 0x02];
     let Some(start) = super::find(src.read_up_to(0, MAX_RUN_IN)?, &header) else {
         return Ok(None);
     };
@@ -42,7 +43,8 @@ pub fn probe(src: &mut Source) -> io::Result<Option<String>> {
                     }
                     return Ok(Some(match coding.or(container) {
                         Some(label) => {
-                            let hex: String = label[8..].iter().map(|b| format!("{b:02x}")).collect();
+                            let hex: String =
+                                label[8..].iter().map(|b| format!("{b:02x}")).collect();
                             unlisted(format!("MXF {hex}").as_bytes())
                         }
                         None => unlisted(&[]),

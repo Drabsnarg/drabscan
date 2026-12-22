@@ -31,13 +31,7 @@ impl<'a> Source<'a> {
     }
 
     fn new<'b>(inner: impl Read + Seek + 'b, len: u64) -> Source<'b> {
-        Source {
-            inner: Box::new(inner),
-            len,
-            block: Vec::new(),
-            block_start: 0,
-            bytes_read: 0,
-        }
+        Source { inner: Box::new(inner), len, block: Vec::new(), block_start: 0, bytes_read: 0 }
     }
 
     pub fn len(&self) -> u64 {
