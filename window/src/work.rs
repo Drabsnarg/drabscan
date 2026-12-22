@@ -201,7 +201,10 @@ pub fn uninstall(
                 back.send(Message::Uninstalling(words));
             }
             Step::Waiting(app) => {
-                let words = format!("{} is still listed. Finish its window, or skip it.", app.name);
+                let words = format!(
+                    "{} is still listed. If you cancelled it, or it has finished, press Skip it.",
+                    app.name
+                );
                 back.send(Message::Uninstalling(words));
             }
             Step::Ended(app, outcome) => {

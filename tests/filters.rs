@@ -110,3 +110,16 @@ fn matching_can_be_made_stricter_or_take_in_the_folder_names() {
     let path = Filter { match_path: true, only: Some(Only::Files), ..Filter::default() };
     assert_eq!(names(path, "harbor take1"), ["take1.mov", "take1_proxy.mp4"]);
 }
+
+#[test]
+fn a_typed_type_wins_over_the_types_already_chosen() {
+    let video = Filter { extensions: vec!["mov".into(), "mp4".into()], ..Filter::default() };
+    assert_eq!(names(video.clone(), "ext:mov"), ["take1.mov"]);
+    assert_eq!(names(video, "ext:txt"), ["notes.txt"]);
+}
+
+#[test]
+fn a_pattern_still_fits_names_when_folders_are_searched_too() {
+    let path = Filter { match_path: true, ..Filter::default() };
+    assert_eq!(names(path, "take1*"), ["take1.mov", "take1_proxy.mp4"]);
+}

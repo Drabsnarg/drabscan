@@ -72,7 +72,8 @@ impl AppsView {
             ui.spinner();
             ui.label(&running.words);
         });
-        let hint = "Finish or close the uninstaller's own window. drabscan then goes on.";
+        let hint = "Each uninstaller has its own window. drabscan goes on when the app is gone. \
+                    Skip it goes on without waiting.";
         ui.label(RichText::new(hint).color(DIM));
         ui.horizontal(|ui| {
             if ui.button("Skip it").clicked() {

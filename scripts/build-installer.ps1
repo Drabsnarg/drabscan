@@ -8,6 +8,8 @@ Works in Windows PowerShell 5.1 and PowerShell 7.
 #>
 param(
     [string]$OutDir,
+    # For testing an upgrade. Normally the version in Cargo.toml.
+    [string]$Version,
     [switch]$TestBuild
 )
 $ErrorActionPreference = 'Stop'
@@ -32,7 +34,9 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $notices = Join-Path (Get-Location) 'target\THIRD-PARTY-NOTICES.txt'
 & (Join-Path $PSScriptRoot 'third-party-notices.ps1') -OutFile $notices
 
-$version = [regex]::Match((Get-Content -Raw 'Cargo.toml'), '(?m)^version = "([^"]+)"').Groups[1].Value
+if (-not $Version) {
+    $Version = [regex]::Match((Get-Content -Raw 'Cargo.toml'), '(?m)^version = "([^"]+)"').Groups[1].Value
+}
 # The window's build writes its own icon; the installer wears the same one.
 $icon = Get-ChildItem 'target\release\build\drabscan-window-*\out\drabscan.ico' | Sort-Object LastWriteTime | Select-Object -Last 1
 $options = @('/Qp', "/DAppVersion=$version", "/DNotices=$notices", "/DIconFile=$($icon.FullName)", "/O$OutDir")

@@ -137,3 +137,40 @@ fn windows_entries_are_read_and_their_own_uninstaller_is_run() {
     assert_eq!(names, ["Paint Demo"]);
     assert_eq!(result, Some((Ok(()), false)));
 }
+
+/// An app that is no longer listed under the name it had is not called
+/// uninstalled, and one whose launcher never ends does not hold up the batch.
+#[test]
+fn what_happened_is_said_truthfully() {
+    use drabscan_window::apps::{Control, Outcome, Step, batch};
+
+    struct Odd {
+        launched: Mutex<bool>,
+    }
+    impl Apps for Odd {
+        fn list(&self) -> (Vec<InstalledApp>, Vec<String>) {
+            (Vec::new(), Vec::new())
+        }
+        fn uninstall(&self, _: &InstalledApp) -> Result<(), String> {
+            *self.launched.lock().unwrap() = true;
+            std::thread::sleep(Duration::from_secs(60));
+            Ok(())
+        }
+        fn present(&self, app: &InstalledApp) -> bool {
+            app.name == "Launcher" && !*self.launched.lock().unwrap()
+        }
+    }
+
+    let apps: Arc<dyn Apps> = Arc::new(Odd { launched: Mutex::new(false) });
+    let mut ended = Vec::new();
+    let start = Instant::now();
+    let chosen = [pretend("Moved"), pretend("Launcher")];
+    batch(&apps, &chosen, &Control::default(), |step| {
+        if let Step::Ended(app, outcome) = step {
+            ended.push((app.name.clone(), outcome));
+        }
+    });
+    let expected = [("Moved".into(), Outcome::Gone), ("Launcher".into(), Outcome::Removed)];
+    assert_eq!(ended, expected);
+    assert!(start.elapsed() < Duration::from_secs(20));
+}

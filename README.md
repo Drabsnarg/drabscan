@@ -106,6 +106,21 @@ Scan again whenever you like. A second scan opens only the media files whose
 size or date changed. If a scan is stopped while it reads codecs, the next one
 carries on from the last save. It saves about every 15 seconds.
 
+## The window
+
+`drabscan-window` has four views: Folders (the ring), Files (lists and search), Split (both) and
+Apps. Click a codec, project or age row to list its files.
+
+Find has buttons for video, audio, pictures and so on, boxes for type and size, choices for codec,
+date and drive, and matching by case, whole word or folder name. A set of filters can be saved under
+a name. You can also type `ext:mov,mxf`, `size:>1GB`, `age:>6m`, `codec:prores`, `in:name` or
+`-word`. In the terminal, put `--` before a `-word`.
+
+The Apps view (Windows) lists installed apps. Tick several, confirm, and each one's own uninstaller
+runs in turn. Results go to `uninstall.log` beside the saved scans.
+
+To update drabscan, run the newer setup over the installed one.
+
 ## Windows installer
 
 With [Inno Setup](https://jrsoftware.org/isdl.php) installed, this builds

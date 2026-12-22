@@ -77,7 +77,7 @@ enum Command {
     },
     /// Find files and folders by name
     Find {
-        /// Words in the name, or "*.mov"; filters such as ext:mov size:>1GB age:>6m codec:prores in:name -word
+        /// Words in the name, or "*.mov"; filters ext: size: age: codec: in:, and after "--" -word to leave out
         #[arg(required = true)]
         name: Vec<String>,
         /// Look only in this folder

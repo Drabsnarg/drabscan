@@ -1,7 +1,7 @@
 //! The window as people use it, run without opening one on screen.
 
 use drabscan::index::Store;
-use drabscan_window::app::{App, Tab};
+use drabscan_window::app::{App, Tab, View};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use std::fs;
@@ -152,6 +152,18 @@ fn picture() {
     println!("opened in {:?}", start.elapsed());
     match &*tab {
         "codec" => window.state_mut().show(Tab::Codec),
+        "files" => {
+            window.state_mut().set_view(View::Files);
+            window.state_mut().show(Tab::Find);
+            window.run_steps(2);
+            window.get_by_label("Video").click();
+            window.run_steps(2);
+            settle(&mut window);
+        }
+        "apps" => {
+            window.state_mut().set_view(View::Apps);
+            settle(&mut window);
+        }
         "find" => {
             window.state_mut().show(Tab::Find);
             window.run_steps(2);

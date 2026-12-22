@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledApp {
@@ -46,6 +46,10 @@ pub trait Apps: Send + Sync + 'static {
 pub enum Outcome {
     Removed,
     StillThere,
+    /// Skipped before its uninstaller had ended.
+    LeftOpen,
+    /// It was not listed under that name any more, so nothing was run.
+    Gone,
     Failed(String),
     NotRun,
 }
@@ -55,6 +59,8 @@ impl Outcome {
         match self {
             Outcome::Removed => "uninstalled".into(),
             Outcome::StillThere => "still installed".into(),
+            Outcome::LeftOpen => "skipped while its uninstaller was still open".into(),
+            Outcome::Gone => "no longer listed, so nothing was run. Press Refresh".into(),
             Outcome::Failed(why) => format!("not uninstalled, {why}"),
             Outcome::NotRun => "not started".into(),
         }
@@ -103,16 +109,19 @@ fn one(
     say: &mut impl FnMut(Step),
 ) -> Outcome {
     if !apps.present(app) {
-        return Outcome::Removed;
+        return Outcome::Gone;
     }
+    // Asking about a Store app starts PowerShell, so it is asked less often.
+    let store = matches!(app.how, How::Store(_));
     let (send, ended) = channel();
     let (runner, mine) = (apps.clone(), app.clone());
     std::thread::spawn(move || send.send(runner.uninstall(&mine)));
     let pause = Duration::from_millis(300);
     let (mut done, mut told) = (false, false);
+    let mut gone_since: Option<Instant> = None;
     loop {
         if done {
-            std::thread::sleep(pause);
+            std::thread::sleep(if store { pause * 6 } else { pause });
         } else {
             match ended.recv_timeout(pause) {
                 Ok(Ok(())) => done = true,
@@ -121,6 +130,14 @@ fn one(
                 Err(RecvTimeoutError::Disconnected) => {
                     return Outcome::Failed("its uninstaller could not be run".into());
                 }
+            }
+        }
+        // A launcher, such as a game store, may stay open long after the app has gone.
+        if !done && !store {
+            if apps.present(app) {
+                gone_since = None;
+            } else if gone_since.get_or_insert_with(Instant::now).elapsed() > pause * 10 {
+                return Outcome::Removed;
             }
         }
         if done {
@@ -134,7 +151,11 @@ fn one(
             }
         }
         if control.skip.swap(false, Ordering::Relaxed) {
-            return if apps.present(app) { Outcome::StillThere } else { Outcome::Removed };
+            return match (apps.present(app), done) {
+                (false, _) => Outcome::Removed,
+                (true, true) => Outcome::StillThere,
+                (true, false) => Outcome::LeftOpen,
+            };
         }
     }
 }
@@ -148,12 +169,17 @@ pub fn split(command: &str) -> (String, String) {
         return (program.into(), more.trim().into());
     }
     let lower = command.to_ascii_lowercase();
-    let end = lower
-        .match_indices(".exe")
-        .map(|(at, _)| at + 4)
-        .find(|&end| lower[end..].chars().next().is_none_or(char::is_whitespace))
-        .or_else(|| command.find(char::is_whitespace))
-        .unwrap_or(command.len());
+    let ends_a_word = |end: &usize| lower[*end..].chars().next().is_none_or(char::is_whitespace);
+    let program = [".exe", ".cmd", ".bat", ".com"]
+        .iter()
+        .flat_map(|kind| lower.match_indices(kind).map(|(at, _)| at + 4))
+        .filter(ends_a_word)
+        .min();
+    // A full path with no such ending is taken whole. It may fail, but it
+    // cannot run a different program named by its first word.
+    let full_path = lower.get(1..3) == Some(":\\");
+    let space = command.find(char::is_whitespace).filter(|_| !full_path);
+    let end = program.or(space).unwrap_or(command.len());
     (command[..end].into(), command[end..].trim().into())
 }
 
@@ -417,5 +443,10 @@ mod tests {
         );
         assert_eq!(split(r"C:\a.exerun\un.EXE"), expected(r"C:\a.exerun\un.EXE", ""));
         assert_eq!(split("rundll32 dfshim.dll,x"), expected("rundll32", "dfshim.dll,x"));
+        let batch = r"C:\Program Files\Foo\uninstall.cmd";
+        assert_eq!(split(&format!("{batch} /S")), expected(batch, "/S"));
+        // Cut at the first space, this would run some other program.
+        let odd = r"C:\Program Files\Foo\remove me";
+        assert_eq!(split(odd), expected(odd, ""));
     }
 }

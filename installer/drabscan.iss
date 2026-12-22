@@ -24,6 +24,11 @@ ArchitecturesInstallIn64BitMode=x64compatible
 LicenseFile=..\LICENSE
 SetupIconFile={#IconFile}
 UninstallDisplayIcon={app}\drabscan-window.exe
+; Running a newer setup upgrades in place: same folder, same entry, saved scans kept.
+; An open drabscan is closed for it.
+UsePreviousAppDir=yes
+CloseApplications=force
+RestartApplications=no
 WizardStyle=modern
 OutputBaseFilename=drabscan-setup-{#AppVersion}
 Compression=lzma2
@@ -47,6 +52,15 @@ Name: "{autodesktop}\{#Name}"; Filename: "{app}\drabscan-window.exe"; Tasks: des
 Filename: "{app}\drabscan-window.exe"; Description: "Open {#Name}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+// Nobody needs to agree to the licence again to update.
+function ShouldSkipPage(PageID: Integer): Boolean;
+var
+  Key: String;
+begin
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + ExpandConstant('{#Id}') + '_is1';
+  Result := (PageID = wpLicense) and (RegKeyExists(HKCU, Key) or RegKeyExists(HKLM, Key));
+end;
+
 // The saved scans and the log stay unless the person says to delete them.
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var

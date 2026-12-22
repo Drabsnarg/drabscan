@@ -120,3 +120,15 @@ A button in the window opens a list of installed apps, where several can be tick
 in one batch. This is the one exception to the rule that the window changes nothing. Proposed, not
 yet decided: confirm the ticked list first, run each app's own uninstaller, and log what worked and
 what failed. Tests use made-up apps and never uninstall a real one.
+
+## Window rework and 0.2.0 (branch `claude/drabscan-rework`)
+
+Views, clickable breakdown rows, visible Find filters with saved sets, a batch uninstaller in the
+Apps view, and a setup that upgrades in place. `scripts/test.ps1` and `scripts/test-installer.ps1`
+passed in PowerShell 5.1 and 7 on one Windows PC. Uninstalling was only ever run on made-up registry
+entries. A second Claude session reviewed the first commit and reported nine problems, which were
+then fixed; the fixes have not been reviewed again.
+
+Not tried by hand: a real uninstall (including one that asks for an administrator), removing a Store
+app, the setup screens. Not done: searching inside files, regular expressions, thumbnails and
+preview. macOS and Linux builds have not been run.

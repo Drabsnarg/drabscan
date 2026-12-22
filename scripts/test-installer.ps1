@@ -28,6 +28,19 @@ try {
     $version = & (Join-Path $app 'drabscan.exe') --version
     Check 'the installed program runs' $true ($version -like 'drabscan *')
 
+    # A newer setup run over an installed one, with the window left open.
+    $newer = @(& (Join-Path $PSScriptRoot 'build-installer.ps1') -TestBuild -OutDir (Join-Path $work 'newer') -Version '9.9.9')[-1]
+    $open = Start-Process -FilePath (Join-Path $app 'drabscan-window.exe') -ArgumentList '--data', "`"$(Join-Path $work 'data')`"" -PassThru
+    Start-Sleep -Seconds 3
+    Check 'installing over it succeeds' 0 (Invoke-Setup $newer '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER')
+    Check 'the open window was closed for the update' $true ($open.HasExited)
+    if (-not $open.HasExited) { $open.Kill() }
+    $entries = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
+        ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object { $_.DisplayName -like 'drabscan test*' })
+    Check 'it is still listed once' 1 $entries.Count
+    Check 'as the new version' '9.9.9' $entries[0].DisplayVersion
+    Check 'in the same folder' $app.TrimEnd('\') ([string]$entries[0].InstallLocation).TrimEnd('\')
+
     $notices = Get-Content -Raw -LiteralPath (Join-Path $app 'THIRD-PARTY-NOTICES.txt')
     Check 'notices name the window library' $true ($notices -match '(?m)^eframe ')
     Check 'notices carry the font licences' $true ($notices -match 'SIL OPEN FONT LICENSE' -and $notices -match 'UBUNTU FONT LICENCE')

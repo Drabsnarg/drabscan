@@ -845,7 +845,7 @@ impl App {
                     _ if self.searching => "Looking…".into(),
                     _ if problem.is_some() => problem.unwrap_or_default(),
                     Some(f) if f.total > f.hits.len() => format!(
-                        "{} found, the largest {} shown",
+                        "{} found, the first {} shown",
                         number(f.total as u64),
                         number(f.hits.len() as u64)
                     ),

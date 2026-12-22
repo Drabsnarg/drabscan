@@ -360,3 +360,24 @@ fn the_log_lists_errors_up_to_a_limit() {
     assert!(text.contains("could not read 50 more"), "{text}");
     assert!(text.lines().all(|l| l.contains(" UTC  ")), "a name cannot fake a line: {text}");
 }
+
+#[test]
+fn find_takes_a_word_to_leave_out() {
+    let keep = tempfile::tempdir().unwrap();
+    let media = keep.path().join("media");
+    std::fs::create_dir_all(&media).unwrap();
+    std::fs::write(media.join("take.txt"), "a").unwrap();
+    std::fs::write(media.join("take_proxy.txt"), "a").unwrap();
+    let run = |args: &[&std::ffi::OsStr]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_drabscan"))
+            .arg("--data")
+            .arg(keep.path().join("data"))
+            .args(args)
+            .output()
+            .unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    assert!(run(&["scan".as_ref(), media.as_os_str()]).0);
+    let (ok, said) = run(&["find", "--limit", "5", "--", "take", "-proxy"].map(AsRef::as_ref));
+    assert!(ok && said.contains("take.txt") && !said.contains("take_proxy"), "{said}");
+}

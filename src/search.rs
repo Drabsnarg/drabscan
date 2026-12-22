@@ -200,6 +200,8 @@ impl Query {
     pub fn filtered(text: &str, mut filter: Filter, now: i64) -> Query {
         let mut words = Vec::new();
         let mut problem = None;
+        // A type that was typed says more than one chosen beforehand.
+        let chosen = std::mem::take(&mut filter.extensions);
         for (token, quoted) in tokens(text) {
             if !quoted {
                 if let Some(read) = filter.read(&token) {
@@ -214,6 +216,9 @@ impl Query {
                 }
             }
             words.push(token);
+        }
+        if filter.extensions.is_empty() {
+            filter.extensions = chosen;
         }
         if !filter.match_case {
             words.iter_mut().for_each(|w| *w = w.to_lowercase());
@@ -265,8 +270,9 @@ impl Query {
                     if under.as_deref().is_some_and(|u| key(&path) == u) {
                         continue;
                     }
-                    let asked = if self.filter.match_path { &path } else { name };
-                    if self.matches(asked, &mut buffer) && folders.insert(path.clone()) {
+                    if self.matches_either(name, || path.clone(), &mut buffer)
+                        && folders.insert(path.clone())
+                    {
                         hits.push(Hit { path, size: None, modified: NO_DATE });
                     }
                 }
@@ -346,10 +352,23 @@ impl Query {
     }
 
     fn matches_file(&self, index: &Index, file: usize, buffer: &mut Vec<u8>) -> bool {
-        if self.filter.match_path {
-            self.matches(&index.file_path(file), buffer)
+        self.matches_either(index.file_name(file), || index.file_path(file), buffer)
+    }
+
+    /// The name, or with `match_path` the whole path.
+    fn matches_either(
+        &self,
+        name: &[u8],
+        path: impl FnOnce() -> Vec<u8>,
+        buffer: &mut Vec<u8>,
+    ) -> bool {
+        if !self.filter.match_path {
+            self.matches(name, buffer)
+        } else if self.pattern.is_some() {
+            // A pattern such as `take*` describes a name, or a whole path.
+            self.matches(name, buffer) || self.matches(&path(), buffer)
         } else {
-            self.matches(index.file_name(file), buffer)
+            self.matches(&path(), buffer)
         }
     }
 
