@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 8] = b"DRABSCAN";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const HEADER: usize = 16;
 
 /// Stands in for a date the system could not give.
@@ -97,6 +97,10 @@ pub struct Index {
     pub scanned_at: i64,
     /// On a network drive when it was scanned.
     pub network: bool,
+    /// Which drive held it: where that drive was mounted and what from. Two
+    /// scans on different drives are of different files, even if one path is
+    /// inside the other.
+    pub drive: Vec<u8>,
     /// Saved partway through reading codecs.
     pub interrupted: bool,
     /// Links that were seen and not followed.
@@ -127,6 +131,7 @@ impl Builder {
                 root,
                 scanned_at,
                 network: false,
+                drive: Vec::new(),
                 interrupted: false,
                 links: 0,
                 // Folder 0 is the root. It is its own parent and has no name.
@@ -325,6 +330,7 @@ impl Index {
         put(&mut out, &self.typed);
         out.extend(self.scanned_at.to_le_bytes());
         out.push(self.network as u8);
+        put(&mut out, &self.drive);
         out.push(self.interrupted as u8);
         out.extend(self.links.to_le_bytes());
 
@@ -366,6 +372,7 @@ impl Index {
         let typed = r.bytes()?.to_vec();
         let scanned_at = i64::from_le_bytes(r.array()?);
         let network = r.array::<1>()?[0] != 0;
+        let drive = r.bytes()?.to_vec();
         let interrupted = r.array::<1>()?[0] != 0;
         let links = u64::from_le_bytes(r.array()?);
         let codecs = (0..r.count(8)?).map(|_| r.string()).collect::<Option<Vec<_>>>()?;
@@ -424,6 +431,7 @@ impl Index {
             typed,
             scanned_at,
             network,
+            drive,
             interrupted,
             links,
             dirs,

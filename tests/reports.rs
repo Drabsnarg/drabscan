@@ -244,3 +244,39 @@ fn absurd_sizes_do_not_wrap_around() {
     assert_eq!(report::by_codec(&all)[0].size, u64::MAX);
     assert!(report::archive(&all, 1, 1000, 1, NOW).enough);
 }
+
+/// A share was scanned inside `/data`, then disconnected, then `/data` again.
+fn parent_rescanned_without_the_share(folder_left_behind: bool) -> Vec<Index> {
+    let mut share = index_of("/data/nas", NOW - 100, &[("show/clip.mov", 700, 5)]);
+    share.network = true;
+    share.drive = b"/data/nas nas.example".to_vec();
+    let mut b = Builder::new(b"/data".to_vec(), NOW);
+    b.add_file(0, NewFile { name: b"a.txt", size: 3, modified: 0, codec: 0 });
+    if folder_left_behind {
+        b.add_dir(0, b"nas");
+    }
+    let mut parent = b.finish();
+    parent.drive = b"/ disk".to_vec();
+    vec![share, parent]
+}
+
+#[test]
+fn a_parent_rescan_does_not_hide_a_disconnected_share() {
+    for folder_left_behind in [true, false] {
+        let scans = parent_rescanned_without_the_share(folder_left_behind);
+        let all = Selection::all(&scans);
+        assert_eq!(all.total(), (703, 2), "{folder_left_behind}");
+        assert_eq!(Query::new("clip").run(&all).len(), 1);
+        assert_eq!(Query::new("nas").run(&all).len(), 1, "the folder is found once");
+        let at = |path: &str| Selection::at(&scans, path.as_bytes()).map(|s| s.total());
+        assert_eq!(at("/data/nas"), Some((700, 1)));
+        assert_eq!(at("/data"), Some((703, 2)));
+    }
+}
+
+#[test]
+fn a_rescan_of_the_same_drive_still_replaces_the_inner_scan() {
+    let mut scans = parent_rescanned_without_the_share(true);
+    scans[1].drive = scans[0].drive.clone();
+    assert_eq!(Selection::all(&scans).total(), (3, 1));
+}

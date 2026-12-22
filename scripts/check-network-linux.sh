@@ -76,6 +76,10 @@ status=0; as_user "$program" scan "$mnt/one" >"$work/gone.txt" 2>&1 || status=$?
 check "a scan of a disconnected share is refused" '[ $status = 1 ] && grep -q "not connected" "$work/gone.txt"'
 check "and its last scan is kept" 'as_user "$program" report "$mnt/one" --by codec | grep -q "ProRes 422 HQ"'
 
+# A rescan of the folder around a disconnected share keeps the share's files.
+as_user "$program" scan "$work/disk" >/dev/null
+check "a rescan of the parent keeps the disconnected share" 'as_user "$program" report "$mnt/one" --by codec | grep -q "ProRes 422 HQ" && as_user "$program" report "$work/disk" --by codec | grep -q "ProRes 422 HQ"'
+
 # A share that is connected while a slow local scan is running.
 fusermount3 -u "$mnt/two"
 as_user mkdir -p "$work/disk/busy"

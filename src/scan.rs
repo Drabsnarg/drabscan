@@ -78,6 +78,12 @@ pub fn run(mut options: Options) -> io::Result<(Index, Summary)> {
     let mut builder = Builder::new(plain_bytes(options.root), crate::text::now());
     builder.index().typed = plain_bytes(options.typed);
     builder.index().network = guard.is_network;
+    if let Some(home) = &guard.home {
+        let mut drive = path_key(&home.path);
+        drive.push(0);
+        drive.extend_from_slice(home.source.as_bytes());
+        builder.index().drive = drive;
+    }
     if let Some(old) = options.old {
         // Keeps codec numbers the same, so they can be copied over as they are.
         builder.index().codecs = old.codecs.clone();

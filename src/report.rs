@@ -139,7 +139,12 @@ impl<'a> Selection<'a> {
             }
             (up == 0).then_some((*index, base))
         });
-        let (index, base) = holding.max_by_key(|(index, _)| index.scanned_at)?;
+        // A scan of a share knows more about it than any scan from outside.
+        let holding: Vec<_> = holding.collect();
+        let outside =
+            |index: &Index| holding.iter().any(|(c, _)| !saw(index, c) && index.covers(&c.root));
+        let inside = holding.iter().filter(|(index, _)| !outside(index));
+        let (index, base) = *inside.max_by_key(|(index, _)| index.scanned_at)?;
         let mut selection = Selection { views: Vec::new(), parts: Vec::new() };
         selection.add_view(index, base, index.dir_path(base), &current);
         Some(selection)
@@ -167,8 +172,15 @@ impl<'a> Selection<'a> {
     }
 }
 
-/// The scans that still say something: a scan is dropped once a newer one
-/// covers all of it.
+/// Whether a scan by `by` of a folder around `index` looked at the same files.
+/// A scan never goes onto a network drive below it, and once that drive is
+/// disconnected its folder looks empty or is gone.
+fn saw(by: &Index, index: &Index) -> bool {
+    !index.network || by.drive == index.drive
+}
+
+/// The scans that still say something: a scan is dropped once a newer one has
+/// covered all of it.
 fn current(indexes: &[Index]) -> Vec<&Index> {
     let mut kept = Vec::new();
     for (at, index) in indexes.iter().enumerate() {
@@ -176,7 +188,7 @@ fn current(indexes: &[Index]) -> Vec<&Index> {
             let newer = by.scanned_at > index.scanned_at;
             // The same folder under two names, scanned in the same second.
             let twin = by.scanned_at == index.scanned_at && other < at && index.covers(&by.root);
-            other != at && by.covers(&index.root) && (newer || twin)
+            other != at && saw(by, index) && by.covers(&index.root) && (newer || twin)
         });
         if !outdated {
             kept.push(index);

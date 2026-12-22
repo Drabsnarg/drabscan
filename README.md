@@ -130,8 +130,8 @@ everything. Your own files are not affected.
      `~/Library/Application Support`, and move the `drabscan` folder to the Trash.
    - **Linux:** open `~/.local/share` in your file manager and delete the
      `drabscan` folder. If you have set `XDG_DATA_HOME`, look there instead.
-3. If you used `--data` or set `DRABSCAN_DATA`, delete the `.drabscan` and
-   `.log` files in that folder too.
+3. If you used `--data` or set `DRABSCAN_DATA`, delete the `.drabscan` files,
+   `drabscan.log` and `drabscan.old.log` in that folder too.
 
 Rust and Git are separate programs. Remove them only if nothing else needs them.
 
