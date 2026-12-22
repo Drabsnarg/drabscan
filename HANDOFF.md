@@ -111,3 +111,10 @@ scripts/test.ps1                  the Windows gate, in 5.1 and in 7
 sudo scripts/check-network-linux.sh target/release/drabscan <account>
 cargo run --release --example made_up_index -- <data folder>
 ```
+
+## Planned: batch uninstall (not started)
+
+A button in the window opens a list of installed apps, where several can be ticked and uninstalled
+in one batch. This is the one exception to the rule that the window changes nothing. Proposed, not
+yet decided: confirm the ticked list first, run each app's own uninstaller, and log what worked and
+what failed. Tests use made-up apps and never uninstall a real one.
