@@ -76,7 +76,7 @@ impl Narrow {
         // With files hidden, the types of file say nothing.
         let extensions = if self.no_files { Vec::new() } else { extensions };
         let folders_alone = self.no_files || (folders && extensions.is_empty());
-        let filter = Filter {
+        let mut filter = Filter {
             // Folders pressed with nothing else asks for folders alone.
             only: folders_alone.then_some(Only::Folders),
             folders_too: folders,
@@ -93,6 +93,13 @@ impl Narrow {
             match_path: self.match_path,
             ..Filter::default()
         };
+        // A folder has no size, codec or date of its own to be asked about, so
+        // what is asked of files waits until they are shown again.
+        if self.no_files {
+            (filter.min_size, filter.max_size, filter.loose) = (None, None, false);
+            filter.codecs.clear();
+            filter.ages.clear();
+        }
         (filter, problem)
     }
 }

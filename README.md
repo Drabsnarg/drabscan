@@ -27,9 +27,11 @@ Answers come from a saved scan, so they do not touch the drive again.
 
 ## Get it
 
-On a Mac, `drabscan-<version>-mac.dmg` holds the app and the terminal command for
-both Intel and Apple silicon, so nothing else needs installing. Open it and drag
-drabscan to Applications. It is not signed with a paid certificate, so the first
+For a Mac there is a disk image, `drabscan-<version>-mac.dmg`, made by the "Mac
+app" run under this repository's Actions tab. It holds the app and the terminal
+command for both Intel and Apple silicon, so nothing else needs installing. Open
+it and drag the drabscan app, not the `drabscan` command beside it, to
+Applications. It is not signed with a paid certificate, so the first
 time macOS blocks it: open System Settings > Privacy & Security and choose Open
 Anyway. To let drabscan read every folder, add it there under Full Disk Access.
 

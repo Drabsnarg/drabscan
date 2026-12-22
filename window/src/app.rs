@@ -431,13 +431,16 @@ impl App {
     /// scan, everything again.
     fn up(&mut self) {
         let [folder] = self.narrow.folders.as_slice() else { return };
-        let same = |a: &[u8], b: &[u8]| {
+        let same = |a: &Vec<u8>, b: &Vec<u8>| {
             let key = |p: &[u8]| open::system_path(p).map(|p| path_key(&p));
             key(a) == key(b)
         };
-        let scans = self.data.iter().flat_map(|d| d.scans.iter());
-        let at_top = scans.map(|s| &s.root).any(|root| same(root, folder));
-        let parent = if at_top { None } else { parent_of(folder) };
+        // The folder around it, as long as some scan holds that one.
+        let scanned = |parent: &Vec<u8>| {
+            let mut scans = self.data.iter().flat_map(|d| d.scans.iter());
+            scans.any(|s| s.find_dir(parent).is_some())
+        };
+        let parent = parent_of(folder).filter(|p| !same(p, folder) && scanned(p));
         self.narrow.folders = parent.into_iter().collect();
         self.search();
     }
@@ -1233,7 +1236,8 @@ fn places(ui: &mut Ui, data: Option<&Data>, chosen: &mut Vec<Vec<u8>>) -> bool {
 
 /// The folder that a path is in. `C:\` and `/` keep their last separator.
 fn parent_of(path: &[u8]) -> Option<Vec<u8>> {
-    let separator = |b: &u8| *b == b'/' || *b == b'\\';
+    // Elsewhere a backslash is an ordinary letter of a name.
+    let separator = |b: &u8| *b == b'/' || (cfg!(windows) && *b == b'\\');
     let end = path.iter().rposition(|b| !separator(b))? + 1;
     let cut = path[..end].iter().rposition(separator)?;
     let bare = cut == 0 || path[cut - 1] == b':';

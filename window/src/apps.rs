@@ -208,7 +208,7 @@ pub fn split_with(command: &str, is_file: &dyn Fn(&str) -> bool) -> (String, Str
     ends.sort_unstable();
     // A full path with no such ending is taken whole. It may fail, but it
     // cannot run a different program named by its first word.
-    let full_path = lower.get(1..3) == Some(":\\");
+    let full_path = matches!(lower.get(1..3), Some(":\\" | ":/")) || lower.starts_with(r"\\");
     // A folder may be called `Foo.exe old`, so the longest one on disk wins.
     let on_disk =
         full_path.then(|| ends.iter().rev().find(|&&end| is_file(&command[..end]))).flatten();
@@ -849,5 +849,8 @@ mod tests {
         // Cut at the first space, this would run some other program.
         let odd = r"C:\Program Files\Foo\remove me";
         assert_eq!(split(odd), expected(odd, ""));
+        for whole in ["C:/Program Files/Foo/remove me", r"\\srv\My Tools\remove"] {
+            assert_eq!(split(whole), expected(whole, ""));
+        }
     }
 }

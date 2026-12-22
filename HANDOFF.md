@@ -41,10 +41,10 @@ folder, copy and export, and a file is shown in its folder, never opened.
 | Ring goes in and back on a click, name and size on hover | Pass for clicks, hover not proven | `window/tests/window.rs` |
 | View by codec, project and age | Pass | Same tests and pictures |
 | Million files: open under 3 s, search under 0.2 s, under 200 MB | **Fail on memory** | Made-up index, release build: loads in about 0.6 s and searches in under 0.1 s (test harness, warm disk). Memory 201 MB working set, 233 MB peak |
-| Find the biggest project and a named file in under a minute, unaided | Not proven | Needs CJ |
+| Find the biggest project and a named file in under a minute, unaided | Not proven | Needs the owner |
 | Own name, icon and look | Pass | `window/src/icon.rs` |
 | README credit, MIT, made-up pictures only | Pass | |
-| Fresh reviewer passed it, CJ said yes to release | No | |
+| Fresh reviewer passed it, the owner said yes to release | No | |
 | Tests in PowerShell 5.1 and 7 | Pass on this PC | `scripts/test.ps1` |
 | macOS and Linux builds of the window | Not proven | CI was changed to cover it and has not run, as nothing was pushed |
 
@@ -162,5 +162,11 @@ programs and fails if one is found (`scripts/check-built-paths.ps1`). A network 
 `scripts/test.ps1` and `scripts/test-installer.ps1` passed in PowerShell 5.1 and 7, and fmt and
 clippy were clean. Not reviewed by a second session yet. Not tried: a real network drive.
 
-Not fixed (low): an unquoted command such as `C:\x\Foo.exe old\un.exe` runs `Foo.exe`, and an
-entry whose command starts with `""` gives an empty program name.
+## 0.4.0
+
+"Up a level" in the list and the ring, "This folder only" and "Show files" in the list, a slice for
+every scanned place, a Mac disk image (`scripts/build-mac.sh`, run by the "Mac app" workflow) and Mac
+uninstall that moves apps to the Trash. The two odd uninstall commands noted under 0.3.1 are now read
+correctly. A second Claude session read the code and found no serious problem.
+
+Not tried: anything on a real Mac, and a real network share for the ring change.

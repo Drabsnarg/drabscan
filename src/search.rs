@@ -399,12 +399,14 @@ impl Query {
             (true, false) => under.iter().cloned().collect(),
         };
         let directly_in = |folder: &[u8]| {
+            // Elsewhere a backslash is an ordinary letter of a name.
+            let separator = |b: &u8| *b == b'/' || (cfg!(windows) && *b == b'\\');
             parents.iter().any(|parent| {
                 is_inside(folder, parent) && {
                     let below = &folder[parent.len()..];
-                    let below = below.strip_prefix(b"/").or(below.strip_prefix(b"\\"));
-                    let below = below.unwrap_or(&folder[parent.len()..]);
-                    !below.is_empty() && !below.iter().any(|&b| b == b'/' || b == b'\\')
+                    let below =
+                        below.strip_prefix(&below[..below.first().is_some_and(separator) as usize]);
+                    below.is_some_and(|b| !b.is_empty() && !b.iter().any(separator))
                 }
             })
         };

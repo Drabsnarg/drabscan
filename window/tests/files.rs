@@ -216,3 +216,43 @@ fn folders_can_be_listed_with_or_without_their_files() {
     press(&mut window, "With subfolders");
     assert_eq!(window.state().found(), 6);
 }
+
+#[test]
+fn hiding_files_sets_the_filters_about_files_aside() {
+    let (_keep, mut window) = scanned();
+    window.state_mut().set_view(View::Files);
+    window.state_mut().show(Tab::Find);
+    window.run_steps(3);
+    press(&mut window, "Advanced");
+    window.get_by_label("Bigger than").focus();
+    window.run_steps(2);
+    window.get_by_label("Bigger than").type_text("1GB");
+    window.run_steps(2);
+    settle(&mut window);
+    assert_eq!(window.state().found(), 0, "no made-up file is that big");
+    press(&mut window, "Show files");
+    assert_eq!(window.state().found(), 2, "the folders, not nothing");
+}
+
+#[test]
+fn up_from_a_folder_that_was_also_scanned_alone_stays_in_the_outer_scan() {
+    let (keep, mut window) = scanned();
+    let inner = keep.path().join("media").join("Night Market");
+    // And a scan somewhere else, which going up must not wander into.
+    let other = keep.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("e.txt"), "made up").unwrap();
+    window.state_mut().scan(vec![inner, other], false);
+    settle(&mut window);
+    window.state_mut().set_view(View::Files);
+    window.state_mut().show(Tab::Find);
+    window.run_steps(3);
+    press(&mut window, "This folder only");
+    // The row, not the line at the foot that says it was scanned.
+    window.get_all_by_label_contains("Night Market, ").next().unwrap().click();
+    window.run_steps(3);
+    press(&mut window, "List its files");
+    assert_eq!(window.state().found(), 2);
+    press(&mut window, "⬆ Up a level");
+    assert_eq!(window.state().found(), 3, "the media folder");
+}
