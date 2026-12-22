@@ -59,11 +59,11 @@ Setup on the build PC.
 **Open question for CJ:** may Inno Setup be downloaded from jrsoftware.org and
 installed? Until a yes, there is no Windows installer.
 
-**Asked for, not started:** a check of the apps installed on a computer. It only
-reports; the person picks what to uninstall. It is its own command, so it never
-waits on a folder scan or duplicate hashing. Tests use made-up data, and no real
-app list, machine name or report goes into this repo. Scripts pass in
-PowerShell 5.1 and 7, tests first. It is meant for its own session.
+**App check, first version (branch `claude/drabscan-apps`):** `scripts/check-apps.ps1` reports
+installed apps, startup entries and desktop items, and changes nothing. `scripts/test-apps.ps1`
+(run by `scripts/test.ps1`) passes in PowerShell 5.1 and 7 on made-up data. Not reviewed. A launch
+date is left blank when apps share an install folder. Services and scheduled tasks are not listed.
+Store app sizes are not read. It is a script, not yet a `drabscan` subcommand.
 
 ## Choices that differ from the plan
 

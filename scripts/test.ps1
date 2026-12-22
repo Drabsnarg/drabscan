@@ -35,4 +35,6 @@ try {
 finally {
     if (Test-Path -LiteralPath $data) { Remove-Item -LiteralPath $data -Recurse }
 }
+& (Join-Path $PSScriptRoot 'test-apps.ps1')
+if (-not $?) { throw 'app check tests failed' }
 Write-Host 'All checks passed.'

@@ -106,6 +106,19 @@ Scan again whenever you like. A second scan opens only the media files whose
 size or date changed. If a scan is stopped while it reads codecs, the next one
 carries on from the last save. It saves about every 15 seconds.
 
+## Check installed apps (Windows)
+
+A separate script, so it never waits on a scan. It lists installed apps with size, install date and
+last launch where Windows records them, what starts with Windows, and shortcuts on the desktop that
+point at nothing. It only reads; you choose what to uninstall.
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\check-apps.ps1
+```
+
+The report goes to `drabscan-apps` in your user folder, or to `-OutDir`. It names what is on your
+computer, so look it over before you share it.
+
 ## What it will not do
 
 - **Change your files.** It only reads.
