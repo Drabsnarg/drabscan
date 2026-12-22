@@ -132,3 +132,21 @@ then fixed; the fixes have not been reviewed again.
 Not tried by hand: a real uninstall (including one that asks for an administrator), removing a Store
 app, the setup screens. Not done: searching inside files, regular expressions, thumbnails and
 preview. macOS and Linux builds have not been run.
+
+## 0.3.0 (branch `claude/drabscan-brand`)
+
+Find lists everything when nothing is asked, any mix of kinds, codecs, dates and places can be
+chosen, the less used filters sit behind Advanced, and the list shows as details, tiles or icons with
+system icons, thumbnails and a preview. The Apps view keeps a History. The window wears the
+Drabsnarg colours, mark and typefaces, with a new scanning bar. A saved list is named for its
+drives and the time. Archive is now "Free up space" and Left out is "Not scanned".
+
+`scripts/test.ps1` and `scripts/test-installer.ps1` passed in PowerShell 5.1 and 7 on one Windows PC.
+A million-file search was not re-run for memory; listing 2.75 million made-up files in order took
+under 0.2 s. A second Claude session reviewed it; its findings on folder sizes across scans, icons
+on network drives, stale lists, A to Z order, nested places and icon edges were fixed, and the fixes
+were not reviewed again.
+
+Not tried by hand: a real network drive, the setup screens, the window on a second screen size or
+scaling, macOS and Linux. Known: one very slow drive can delay thumbnails and previews of other
+files; exporting a whole large drive holds the list in memory while it is written.
