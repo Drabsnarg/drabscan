@@ -478,7 +478,8 @@ mod bundles {
 
         click(&mut window, "Paint");
         click(&mut window, "Uninstall 1 app…");
-        window.get_by_label_contains("moved to the Trash");
+        // The dialog, not the line at the foot, which on a Mac says much the same.
+        window.get_by_label_contains("moved to the Trash by Finder");
         window.get_by_label_contains(paint.to_str().unwrap());
         assert!(window.query_by_label_contains("cannot be undone").is_none());
         click(&mut window, "Yes, move 1 to the Trash");
