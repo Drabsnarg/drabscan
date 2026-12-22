@@ -1,0 +1,146 @@
+//! Views, filters and the clicks that lead to a list of files.
+
+use drabscan::index::Store;
+use drabscan_window::app::{App, Tab, View};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use std::fs;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+fn settle(window: &mut Harness<'static, App>) {
+    let start = Instant::now();
+    loop {
+        window.step();
+        if !window.state().busy() {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "still busy");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    window.run_steps(3);
+}
+
+fn scanned() -> (tempfile::TempDir, Harness<'static, App>) {
+    let keep = tempfile::tempdir().unwrap();
+    let media = keep.path().join("media");
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures");
+    for (to, sample) in [
+        ("Harbor Film/a.mov", "prores_hq.mov"),
+        ("Night Market/b.mp4", "h264.mp4"),
+        ("Night Market/c.mp4", "h264.mp4"),
+    ] {
+        let to = media.join(to);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::copy(fixtures.join(sample), to).unwrap();
+    }
+    fs::write(media.join("loose.txt"), "made up").unwrap();
+    let store = Store { folder: keep.path().join("data") };
+    let mut window = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .build_eframe(move |cc| App::new(cc.egui_ctx.clone(), store));
+    settle(&mut window);
+    window.state_mut().scan(vec![media], false);
+    settle(&mut window);
+    (keep, window)
+}
+
+fn click_row(window: &mut Harness<'static, App>, tab: Tab, words: &str) {
+    window.state_mut().show(tab);
+    window.run_steps(3);
+    window.get_by_label_contains(words).click();
+    window.run_steps(3);
+    settle(window);
+}
+
+#[test]
+fn a_codec_project_or_age_row_leads_to_its_files() {
+    let (_keep, mut window) = scanned();
+    click_row(&mut window, Tab::Codec, "H.264");
+    assert_eq!(window.state().tab(), Tab::Find);
+    assert_eq!(window.state().found(), 2);
+    click_row(&mut window, Tab::Project, "Harbor Film");
+    assert_eq!(window.state().found(), 1);
+    click_row(&mut window, Tab::Project, "not in a project folder");
+    assert_eq!(window.state().found(), 1);
+    click_row(&mut window, Tab::Age, "Under 30 days");
+    assert!(window.state().found() >= 1);
+    window.get_by_label("Clear filters").click();
+    window.run_steps(3);
+    settle(&mut window);
+    assert_eq!(window.state().found(), 0);
+}
+
+#[test]
+fn filter_boxes_narrow_the_list_without_any_words() {
+    let (_keep, mut window) = scanned();
+    window.state_mut().show(Tab::Find);
+    window.run_steps(3);
+    window.get_by_label("Type").focus();
+    window.run_steps(2);
+    window.get_by_label("Type").type_text("mp4");
+    window.run_steps(2);
+    settle(&mut window);
+    assert_eq!(window.state().found(), 2);
+}
+
+#[test]
+fn the_folder_in_the_ring_can_be_listed() {
+    let (_keep, mut window) = scanned();
+    window.get_by_label("List these files").click();
+    window.run_steps(3);
+    settle(&mut window);
+    assert_eq!(window.state().tab(), Tab::Find);
+    assert_eq!(window.state().found(), 6, "two folders and four files");
+}
+
+#[test]
+fn each_view_can_fill_the_window_or_share_it() {
+    let (_keep, mut window) = scanned();
+    let has = |window: &Harness<'static, App>, label: &str| window.query_by_label(label).is_some();
+    let pick = |window: &mut Harness<'static, App>, view: View| {
+        window.state_mut().set_view(view);
+        window.run_steps(3);
+    };
+    assert!(has(&window, "List these files") && has(&window, "Codec"), "split is the start");
+    pick(&mut window, View::Folders);
+    assert!(has(&window, "List these files") && !has(&window, "Codec"));
+    pick(&mut window, View::Files);
+    assert!(!has(&window, "List these files") && has(&window, "Codec"));
+    window.get_by_label("Split").click();
+    window.run_steps(3);
+    assert!(has(&window, "List these files") && has(&window, "Codec"));
+}
+
+#[test]
+fn a_kind_button_and_saved_filters_need_no_typing() {
+    let (keep, mut window) = scanned();
+    let click = |window: &mut Harness<'static, App>, label: &str| {
+        window.get_by_label(label).click();
+        window.run_steps(3);
+        settle(window);
+    };
+    window.state_mut().set_view(View::Files);
+    window.state_mut().show(Tab::Find);
+    window.run_steps(3);
+    click(&mut window, "Video");
+    assert_eq!(window.state().found(), 3);
+    window.get_by_label("Save as").focus();
+    window.run_steps(2);
+    window.get_by_label("Save as").type_text("Footage");
+    window.run_steps(2);
+    click(&mut window, "Save these filters");
+    click(&mut window, "Clear filters");
+    assert_eq!(window.state().found(), 0);
+    click(&mut window, "Footage");
+    assert_eq!(window.state().found(), 3);
+
+    let store = Store { folder: keep.path().join("data") };
+    let mut again = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .build_eframe(move |cc| App::new(cc.egui_ctx.clone(), store));
+    settle(&mut again);
+    again.state_mut().show(Tab::Find);
+    again.run_steps(3);
+    again.get_by_label("Footage");
+}

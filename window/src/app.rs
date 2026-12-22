@@ -1,7 +1,10 @@
 //! What the window shows and what a click does.
 
+use crate::apps::{Apps, System};
+use crate::appsview::AppsView;
 use crate::ring::{self, Geometry, LEVELS};
-use crate::work::{self, Back, Data, Export, Found, Message, Scan};
+use crate::saved::{self, KINDS, Narrow, Saved};
+use crate::work::{self, Back, Criteria, Data, Export, Found, Message, Scan, Sort};
 use crate::{icon, open};
 use drabscan::index::Store;
 use drabscan::job::Event;
@@ -20,9 +23,9 @@ use std::sync::mpsc::Receiver;
 
 const INK: Color32 = Color32::from_rgb(22, 24, 32);
 const PANEL: Color32 = Color32::from_rgb(30, 33, 43);
-const AMBER: Color32 = Color32::from_rgb(240, 171, 68);
+pub(crate) const AMBER: Color32 = Color32::from_rgb(240, 171, 68);
 const PAPER: Color32 = Color32::from_rgb(236, 232, 222);
-const DIM: Color32 = Color32::from_rgb(150, 152, 164);
+pub(crate) const DIM: Color32 = Color32::from_rgb(150, 152, 164);
 const ROW: f32 = 40.0;
 /// Slices thinner than this part of a turn are drawn together.
 const SMALLEST: f64 = 0.004;
@@ -35,6 +38,38 @@ pub enum Tab {
     Age,
     Archive,
     LeftOut,
+}
+
+/// What fills the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    Folders,
+    Files,
+    Split,
+    Apps,
+}
+
+const VIEWS: [(View, &str); 4] = [
+    (View::Folders, "Folders"),
+    (View::Files, "Files"),
+    (View::Split, "Split"),
+    (View::Apps, "Apps"),
+];
+
+const SORTS: [(Sort, &str); 4] = [
+    (Sort::Largest, "Largest first"),
+    (Sort::Newest, "Newest first"),
+    (Sort::Oldest, "Oldest first"),
+    (Sort::Name, "By name"),
+];
+
+/// What a click on a row of a breakdown, or on a folder, asks to see.
+#[derive(Debug, Clone)]
+pub(crate) enum Pick {
+    Codec(String),
+    Age(String),
+    Folder(Vec<u8>),
+    Loose,
 }
 
 const TABS: [(Tab, &str); 6] = [
@@ -55,10 +90,12 @@ struct Line {
     place: Option<(Vec<u8>, bool)>,
     /// How much of the whole this is, from 0 to 1.
     share: f32,
+    /// What a click on it lists.
+    pick: Option<Pick>,
 }
 
 /// Something a click asks for, carried out once the frame is drawn.
-enum Action {
+pub(crate) enum Action {
     Reveal(Vec<u8>, bool),
     Copy(String),
     Export,
@@ -67,11 +104,24 @@ enum Action {
     ScanTicked,
     Cancel,
     Retry,
+    List(Box<Pick>),
+    SaveFilter,
+    UseFilter(usize),
+    ForgetFilter(usize),
+    ReadApps,
+    Uninstall,
 }
 
 pub struct App {
-    store: Store,
-    back: Back,
+    pub(crate) store: Store,
+    pub(crate) back: Back,
+    pub(crate) system: Arc<dyn Apps>,
+    pub(crate) apps: AppsView,
+    view: View,
+    narrow: Narrow,
+    sort: Sort,
+    saved: Vec<Saved>,
+    save_as: String,
     inbox: Receiver<Message>,
     data: Option<Data>,
     loading: bool,
@@ -125,11 +175,24 @@ fn style(ctx: &egui::Context) {
 
 impl App {
     pub fn new(ctx: egui::Context, store: Store) -> App {
+        App::with_apps(ctx, store, Arc::new(System::default()))
+    }
+
+    /// With the apps read from somewhere else, so that tests uninstall nothing real.
+    pub fn with_apps(ctx: egui::Context, store: Store, system: Arc<dyn Apps>) -> App {
         style(&ctx);
         let (back, inbox) = work::channel(ctx);
+        let store_folder = store.folder.clone();
         let mut app = App {
             store,
             back,
+            system,
+            apps: AppsView::default(),
+            view: View::Split,
+            narrow: Narrow::default(),
+            sort: Sort::default(),
+            saved: saved::load(&store_folder),
+            save_as: String::new(),
             inbox,
             data: None,
             loading: false,
@@ -159,7 +222,8 @@ impl App {
 
     /// Whether anything is still being worked on.
     pub fn busy(&self) -> bool {
-        self.loading || self.searching || self.saving || self.cancel.is_some()
+        let apps = self.apps.loading || self.apps.running.is_some();
+        self.loading || self.searching || self.saving || self.cancel.is_some() || apps
     }
 
     pub fn files_shown(&self) -> u64 {
@@ -176,6 +240,20 @@ impl App {
 
     pub fn show(&mut self, tab: Tab) {
         self.tab = tab;
+        if matches!(self.view, View::Folders | View::Apps) {
+            self.view = View::Split;
+        }
+    }
+
+    pub fn tab(&self) -> Tab {
+        self.tab
+    }
+
+    pub fn set_view(&mut self, view: View) {
+        self.view = view;
+        if view == View::Apps && self.apps.list.is_none() {
+            self.read_apps();
+        }
     }
 
     /// The name of the folder in the middle of the ring.
@@ -233,7 +311,7 @@ impl App {
                 }
                 Message::Found(found) => {
                     self.searching = false;
-                    self.found = Some(found);
+                    self.found = Some(*found);
                     // The box may have changed while this was being looked for.
                     self.search();
                 }
@@ -266,6 +344,17 @@ impl App {
                     self.progress.clear();
                     self.reload();
                 }
+                Message::Apps(list, problems) => self.apps.loaded(list, problems),
+                Message::Uninstalling(words) => {
+                    if let Some(running) = &mut self.apps.running {
+                        running.words = words;
+                    }
+                }
+                Message::Uninstalled(name, outcome) => self.apps.ended(&name, &outcome),
+                Message::BatchEnded => {
+                    self.apps.running = None;
+                    self.apps.loading = true;
+                }
                 Message::Saved(result) => {
                     self.saving = false;
                     self.messages.push(match result {
@@ -277,19 +366,40 @@ impl App {
         }
     }
 
-    /// Looks for what is in the box, one search at a time.
+    /// What the box and the filters ask for, if anything.
+    fn criteria(&self) -> Option<Criteria> {
+        let text = self.query.trim().to_string();
+        let (filter, _) = self.narrow.filter();
+        let asked = !text.is_empty() || filter.asks();
+        asked.then_some(Criteria { text, filter, sort: self.sort })
+    }
+
+    /// Looks for it, one search at a time.
     fn search(&mut self) {
-        let text = self.query.trim();
-        if text.is_empty() {
+        let Some(criteria) = self.criteria() else {
             self.found = None;
             return;
-        }
+        };
         let Some(data) = &self.data else { return };
-        if self.searching || self.found.as_ref().is_some_and(|f| f.text == text) {
+        if self.searching || self.found.as_ref().is_some_and(|f| f.criteria == criteria) {
             return;
         }
         self.searching = true;
-        work::find(data.scans.clone(), text.into(), self.back.clone());
+        work::find(data.scans.clone(), criteria, self.back.clone());
+    }
+
+    /// Shows the files a row of a breakdown, or a folder, stands for.
+    fn list(&mut self, pick: Pick) {
+        self.narrow = Narrow::default();
+        self.query.clear();
+        match pick {
+            Pick::Codec(name) => self.narrow.codec = Some(name),
+            Pick::Age(row) => self.narrow.age = Some(row),
+            Pick::Folder(path) => self.narrow.folder = Some(path),
+            Pick::Loose => self.narrow.loose = true,
+        }
+        self.show(Tab::Find);
+        self.search();
     }
 
     // ------------------------------------------------------------- lists
@@ -313,6 +423,13 @@ impl App {
                 bytes: Some(row.size),
                 place: row.path.clone().map(|p| (p, true)),
                 share: share(row.size),
+                pick: match (self.tab, &row.path) {
+                    (Tab::Codec, _) => Some(Pick::Codec(row.name.clone())),
+                    (Tab::Age, _) => Some(Pick::Age(row.name.clone())),
+                    (_, Some(path)) => Some(Pick::Folder(path.clone())),
+                    (Tab::Project, None) if row.other => Some(Pick::Loose),
+                    _ => None,
+                },
             }
         };
         let plain = |title: String, detail: String, place: Option<(Vec<u8>, bool)>| Line {
@@ -321,6 +438,7 @@ impl App {
             bytes: None,
             place,
             share: 0.0,
+            pick: None,
         };
         match self.tab {
             Tab::Codec => data.codecs.iter().map(from_row).collect(),
@@ -339,6 +457,7 @@ impl App {
                         bytes: hit.size,
                         place: Some((hit.path.clone(), hit.size.is_none())),
                         share: share(hit.size.unwrap_or(0)),
+                        pick: hit.size.is_none().then(|| Pick::Folder(hit.path.clone())),
                     }
                 })
                 .collect()
@@ -376,7 +495,7 @@ impl App {
         if self.tab == Tab::Find {
             let data = self.data.as_ref()?;
             let found = self.found.as_ref()?;
-            return Some(Export::Search(data.scans.clone(), found.text.clone()));
+            return Some(Export::Search(data.scans.clone(), Box::new(found.criteria.clone())));
         }
         let cells = |line: Line| {
             let path = line.place.map_or(String::new(), |(p, _)| printable(&p));
@@ -426,6 +545,12 @@ impl App {
             paint_mark(ui, rect);
             ui.label(RichText::new("drabscan").size(18.0).strong());
             ui.add_space(12.0);
+            for (view, name) in VIEWS {
+                if ui.selectable_label(self.view == view, name).clicked() {
+                    self.set_view(view);
+                }
+            }
+            ui.separator();
             if ui.button("Scan a folder…").clicked() {
                 actions.push(Action::ChooseFolder);
             }
@@ -463,9 +588,12 @@ impl App {
             });
         }
         if self.cancel.is_none() && self.messages.is_empty() {
-            ui.label(
-                RichText::new("drabscan never changes, moves or deletes your files.").color(DIM),
-            );
+            let promise = if self.view == View::Apps {
+                "Only apps you tick and confirm are uninstalled, by their own uninstallers."
+            } else {
+                "drabscan never changes, moves or deletes your files."
+            };
+            ui.label(RichText::new(promise).color(DIM));
         }
     }
 
@@ -524,6 +652,11 @@ impl App {
                 }
             }
         });
+        if ui.button("List these files").clicked()
+            && let Some(path) = map.item_path(Item::Folder(self.focus))
+        {
+            actions.push(Action::List(Box::new(Pick::Folder(path))));
+        }
         if self.slices_of != Some(self.focus) {
             self.slices = map.arcs(self.focus, LEVELS, SMALLEST);
             self.slices_of = Some(self.focus);
@@ -590,6 +723,103 @@ impl App {
         }
     }
 
+    /// The filter buttons and boxes above the list of files. Nothing here
+    /// needs to be typed as a search word.
+    fn filters(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let mut changed = false;
+        let narrow = &mut self.narrow;
+        ui.horizontal_wrapped(|ui| {
+            for (at, (name, _)) in KINDS.iter().enumerate() {
+                changed |= ui.selectable_value(&mut narrow.kind, at, *name).changed();
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            let mut entry = |ui: &mut Ui, name: &str, hint: &str, width: f32, text: &mut String| {
+                let label = ui.label(name);
+                let edit = egui::TextEdit::singleline(text).hint_text(hint).desired_width(width);
+                changed |= ui.add(edit).labelled_by(label.id).changed();
+            };
+            entry(ui, "Type", "mov, mxf", 80.0, &mut narrow.types);
+            entry(ui, "Bigger than", "1GB", 56.0, &mut narrow.over);
+            entry(ui, "Smaller than", "10GB", 56.0, &mut narrow.under_size);
+        });
+        let data = self.data.as_ref();
+        ui.horizontal_wrapped(|ui| {
+            let codecs = data.iter().flat_map(|d| d.codecs.iter().map(|r| r.name.as_str()));
+            changed |= choice(ui, "codec", "Any codec", codecs, &mut narrow.codec);
+            let ages = data.iter().flat_map(|d| d.ages.iter().map(|r| r.name.as_str()));
+            changed |= choice(ui, "age", "Any date", ages, &mut narrow.age);
+            let shown = narrow.folder.as_ref().map(|f| shorten(&printable(f), 28));
+            let shown = shown.unwrap_or_else(|| "All drives and folders".into());
+            egui::ComboBox::from_id_salt("where").selected_text(shown).show_ui(ui, |ui| {
+                changed |= ui
+                    .selectable_value(&mut narrow.folder, None, "All drives and folders")
+                    .changed();
+                for scan in data.iter().flat_map(|d| d.scans.iter()) {
+                    let root = Some(scan.root.clone());
+                    changed |= ui
+                        .selectable_value(&mut narrow.folder, root, printable(&scan.root))
+                        .changed();
+                }
+            });
+            let now = SORTS.iter().find(|s| s.0 == self.sort).map_or("", |s| s.1);
+            egui::ComboBox::from_id_salt("sort").selected_text(now).show_ui(ui, |ui| {
+                for (sort, name) in SORTS {
+                    changed |= ui.selectable_value(&mut self.sort, sort, name).changed();
+                }
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            changed |= ui.checkbox(&mut narrow.match_case, "Match case").changed();
+            changed |= ui.checkbox(&mut narrow.whole_word, "Whole word").changed();
+            changed |= ui.checkbox(&mut narrow.match_path, "Search folder names too").changed();
+        });
+        if narrow.loose && ui.button("Not in a project folder  ×").clicked() {
+            narrow.loose = false;
+            changed = true;
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Clear filters").clicked() {
+                *narrow = Narrow::default();
+                self.query.clear();
+                changed = true;
+            }
+            let label = ui.label("Save as");
+            let edit = egui::TextEdit::singleline(&mut self.save_as).desired_width(100.0);
+            ui.add(edit).labelled_by(label.id);
+            let ready = !self.save_as.trim().is_empty();
+            if ui.add_enabled(ready, egui::Button::new("Save these filters")).clicked() {
+                actions.push(Action::SaveFilter);
+            }
+        });
+        if !self.saved.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Saved:");
+                for (at, filter) in self.saved.iter().enumerate() {
+                    let button = ui.button(&filter.name);
+                    if button.clicked() {
+                        actions.push(Action::UseFilter(at));
+                    }
+                    button.context_menu(|ui| {
+                        if ui.button("Forget this filter").clicked() {
+                            actions.push(Action::ForgetFilter(at));
+                            ui.close();
+                        }
+                    });
+                }
+            });
+        }
+        if changed {
+            self.search();
+        }
+    }
+
+    fn keep_saved(&mut self) {
+        if let Err(e) = saved::store(&self.store.folder, &self.saved) {
+            self.messages.push(format!("Could not keep the saved filters: {e}"));
+        }
+    }
+
     fn side(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.horizontal_wrapped(|ui| {
             for (tab, name) in TABS {
@@ -602,14 +832,18 @@ impl App {
                 ui.horizontal(|ui| {
                     let label = ui.label("Name");
                     let edit = egui::TextEdit::singleline(&mut self.query)
-                        .hint_text("words, or a pattern such as *.mov")
+                        .hint_text("words in the name, or a pattern such as *.mov")
                         .desired_width(f32::INFINITY);
                     if ui.add(edit).labelled_by(label.id).changed() {
                         self.search();
                     }
                 });
+                self.filters(ui, actions);
+                let typed = self.found.as_ref().and_then(|f| f.problem.clone());
+                let problem = self.narrow.filter().1.or(typed);
                 let note = match &self.found {
                     _ if self.searching => "Looking…".into(),
+                    _ if problem.is_some() => problem.unwrap_or_default(),
                     Some(f) if f.total > f.hits.len() => format!(
                         "{} found, the largest {} shown",
                         number(f.total as u64),
@@ -693,6 +927,30 @@ impl App {
                     self.progress = "Cancelling…".into();
                 }
             }
+            Action::List(pick) => self.list(*pick),
+            Action::SaveFilter => {
+                let name = self.save_as.trim().to_string();
+                self.saved.retain(|s| s.name != name);
+                let (text, narrow) = (self.query.clone(), self.narrow.clone());
+                self.saved.push(Saved { name, text, narrow });
+                self.save_as.clear();
+                self.keep_saved();
+            }
+            Action::UseFilter(at) => {
+                if let Some(saved) = self.saved.get(at) {
+                    self.query = saved.text.clone();
+                    self.narrow = saved.narrow.clone();
+                    self.search();
+                }
+            }
+            Action::ForgetFilter(at) => {
+                if at < self.saved.len() {
+                    self.saved.remove(at);
+                    self.keep_saved();
+                }
+            }
+            Action::ReadApps => self.read_apps(),
+            Action::Uninstall => self.uninstall(),
             Action::Retry => {
                 let refused = std::mem::take(&mut self.refused);
                 self.scan(refused, true);
@@ -707,16 +965,29 @@ impl eframe::App for App {
         let mut actions = Vec::new();
         egui::Panel::top("header").show(ui, |ui| self.header(ui, &mut actions));
         egui::Panel::bottom("footer").show(ui, |ui| self.footer(ui, &mut actions));
-        if self.drives_open {
+        if self.drives_open && self.view != View::Apps {
             egui::Panel::left("drives")
                 .default_size(220.0)
                 .show(ui, |ui| self.drives(ui, &mut actions));
         }
-        egui::Panel::right("side")
-            .default_size(400.0)
-            .size_range(300.0..=640.0)
-            .show(ui, |ui| self.side(ui, &mut actions));
-        egui::CentralPanel::default().show(ui, |ui| self.centre(ui, &mut actions));
+        match self.view {
+            View::Split => {
+                egui::Panel::right("side")
+                    .default_size(480.0)
+                    .size_range(300.0..=900.0)
+                    .show(ui, |ui| self.side(ui, &mut actions));
+                egui::CentralPanel::default().show(ui, |ui| self.centre(ui, &mut actions));
+            }
+            View::Folders => {
+                egui::CentralPanel::default().show(ui, |ui| self.centre(ui, &mut actions));
+            }
+            View::Files => {
+                egui::CentralPanel::default().show(ui, |ui| self.side(ui, &mut actions));
+            }
+            View::Apps => {
+                egui::CentralPanel::default().show(ui, |ui| self.apps.ui(ui, &mut actions));
+            }
+        }
         for action in actions {
             self.act(ui.ctx(), action);
         }
@@ -735,6 +1006,10 @@ fn menu(
         let words = if *folder { "Open folder" } else { "Show in folder" };
         if ui.button(words).clicked() {
             actions.push(Action::Reveal(path.clone(), *folder));
+            ui.close();
+        }
+        if *folder && ui.button("List its files").clicked() {
+            actions.push(Action::List(Box::new(Pick::Folder(path.clone()))));
             ui.close();
         }
         if ui.button("Copy path").clicked() {
@@ -781,7 +1056,31 @@ fn row(ui: &mut Ui, line: &Line, actions: &mut Vec<Action>) {
     left(22.0, &line.detail, small, DIM, rect.width() - 12.0);
 
     let response = response.on_hover_text(format!("{}\n{}", line.title, line.detail));
+    if response.clicked()
+        && let Some(pick) = &line.pick
+    {
+        actions.push(Action::List(Box::new(pick.clone())));
+    }
     response.context_menu(|ui| menu(ui, &line.title, &line.place, true, actions));
+}
+
+/// A drop-down where the first entry means no filter.
+fn choice<'a>(
+    ui: &mut Ui,
+    id: &str,
+    any: &str,
+    names: impl Iterator<Item = &'a str>,
+    chosen: &mut Option<String>,
+) -> bool {
+    let before = chosen.clone();
+    let shown = chosen.as_deref().unwrap_or(any).to_string();
+    egui::ComboBox::from_id_salt(id).selected_text(shown).show_ui(ui, |ui| {
+        ui.selectable_value(chosen, None, any);
+        for name in names {
+            ui.selectable_value(chosen, Some(name.to_string()), name);
+        }
+    });
+    *chosen != before
 }
 
 fn shorten(name: &str, most: usize) -> String {

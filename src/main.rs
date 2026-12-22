@@ -77,7 +77,7 @@ enum Command {
     },
     /// Find files and folders by name
     Find {
-        /// Words that must all be in the name, or a pattern such as "*.mov"
+        /// Words in the name, or "*.mov"; filters such as ext:mov size:>1GB age:>6m codec:prores in:name -word
         #[arg(required = true)]
         name: Vec<String>,
         /// Look only in this folder
@@ -174,6 +174,9 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<(), Failure> {
         }
         Command::Find { name, path, limit } => {
             let query = Query::new(&name.join(" "));
+            if let Some(problem) = query.problem() {
+                return Err(Failure::Usage(problem.into()));
+            }
             if query.is_empty() {
                 return Err(Failure::Usage("Give at least one word to look for.".into()));
             }

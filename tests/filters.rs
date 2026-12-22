@@ -1,0 +1,112 @@
+//! Narrowing a search, on made-up data.
+
+use drabscan::index::{Builder, Index, NewFile};
+use drabscan::report::{self, Selection};
+use drabscan::search::{Age, Codec, Filter, Only, Query};
+
+const DAY: i64 = 86_400;
+const NOW: i64 = 1_790_000_000;
+
+fn index() -> Index {
+    let mut b = Builder::new(b"/data".to_vec(), NOW);
+    let harbor = b.add_dir(0, b"Harbor Film");
+    let proxy = b.add_dir(harbor, b"proxy");
+    let market = b.add_dir(0, b"Market");
+    let prores = b.index().codec_number("ProRes 422");
+    let h264 = b.index().codec_number("H.264");
+    let add = |b: &mut Builder, dir, name: &str, size, days: i64, codec| {
+        let modified = (NOW - days * DAY) * 1_000_000_000;
+        b.add_file(dir, NewFile { name: name.as_bytes(), size, modified, codec });
+    };
+    add(&mut b, 0, "notes.txt", 1, 900, 0);
+    add(&mut b, harbor, "take1.mov", 5_000_000_000, 400, prores);
+    add(&mut b, proxy, "take1_proxy.mp4", 200_000_000, 400, h264);
+    add(&mut b, market, "promo.MP4", 2_000_000_000, 10, h264);
+    b.finish()
+}
+
+fn names(filter: Filter, text: &str) -> Vec<String> {
+    let index = index();
+    let mut names: Vec<_> = Query::filtered(text, filter, NOW)
+        .run(&Selection::whole(&index))
+        .iter()
+        .map(|h| String::from_utf8_lossy(&h.path).rsplit('/').next().unwrap().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+fn typed(text: &str) -> Vec<String> {
+    names(Filter::default(), text)
+}
+
+#[test]
+fn typed_filters_narrow_by_type_size_age_and_codec() {
+    assert_eq!(typed("ext:mov,mp4"), ["promo.MP4", "take1.mov", "take1_proxy.mp4"]);
+    assert_eq!(typed("size:>1GB"), ["promo.MP4", "take1.mov"]);
+    assert_eq!(typed("size:<1GB ext:mp4"), ["take1_proxy.mp4"]);
+    assert_eq!(typed("age:>6m ext:mp4"), ["take1_proxy.mp4"]);
+    assert_eq!(typed("age:<30d"), ["promo.MP4"]);
+    assert_eq!(typed("codec:prores"), ["take1.mov"]);
+}
+
+#[test]
+fn words_can_be_left_out_quoted_or_asked_of_the_folder() {
+    assert_eq!(typed("take1 -proxy"), ["take1.mov"]);
+    assert_eq!(typed("in:\"harbor film\" ext:mov"), ["take1.mov"]);
+    assert_eq!(typed("\"harbor film\""), ["Harbor Film"]);
+    assert_eq!(typed("type:folder pro"), ["proxy"]);
+    assert_eq!(typed("type:file pro"), ["promo.MP4", "take1_proxy.mp4"]);
+}
+
+#[test]
+fn a_folder_limits_the_answer_to_what_is_inside_it() {
+    let filter = Filter { under: Some(b"/data/Harbor Film".to_vec()), ..Filter::default() };
+    assert_eq!(names(filter.clone(), ""), ["proxy", "take1.mov", "take1_proxy.mp4"]);
+    assert_eq!(names(filter, "codec:h.264"), ["take1_proxy.mp4"]);
+    let loose = Filter { loose: true, ..Filter::default() };
+    assert_eq!(names(loose, ""), ["notes.txt"]);
+}
+
+#[test]
+fn a_row_of_a_breakdown_lists_exactly_its_files() {
+    let index = index();
+    let whole = Selection::whole(&index);
+    let check = |filter: Filter, row: &report::Row| {
+        let hits = Query::filtered("", filter, NOW).run(&whole);
+        let files: Vec<_> = hits.iter().filter_map(|h| h.size).collect();
+        assert_eq!(
+            (files.len() as u64, files.iter().sum::<u64>()),
+            (row.files, row.size),
+            "{}",
+            row.name
+        );
+    };
+    for row in report::by_codec(&whole) {
+        let codec = Some(Codec::Is(row.name.clone()));
+        check(Filter { codec, only: Some(Only::Files), ..Filter::default() }, &row);
+    }
+    for row in report::by_age(&whole, NOW).iter().filter(|r| r.files > 0) {
+        let age = Age::of_row(&row.name);
+        assert!(age.is_some(), "{}", row.name);
+        check(Filter { age, ..Filter::default() }, row);
+    }
+}
+
+#[test]
+fn a_filter_that_cannot_be_read_is_said_and_finds_nothing() {
+    let query = Query::filtered("size:huge", Filter::default(), NOW);
+    assert!(query.problem().unwrap().contains("huge"));
+    assert!(typed("size:huge").is_empty());
+}
+
+#[test]
+fn matching_can_be_made_stricter_or_take_in_the_folder_names() {
+    let case = Filter { match_case: true, ..Filter::default() };
+    assert_eq!(names(case, "MP4"), ["promo.MP4"]);
+    let whole = Filter { whole_word: true, ..Filter::default() };
+    assert_eq!(names(whole.clone(), "take"), Vec::<String>::new());
+    assert_eq!(names(whole, "take1"), ["take1.mov", "take1_proxy.mp4"]);
+    let path = Filter { match_path: true, only: Some(Only::Files), ..Filter::default() };
+    assert_eq!(names(path, "harbor take1"), ["take1.mov", "take1_proxy.mp4"]);
+}

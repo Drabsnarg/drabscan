@@ -1,17 +1,18 @@
 //! Everything slow runs here, on threads of its own, so the window keeps
 //! answering while a drive is slow to.
 
+use crate::apps::{Apps, Control, InstalledApp, Outcome, Step, batch};
 use drabscan::index::{Index, NO_DATE, Store};
 use drabscan::job::{self, DriveRow, Event, Request};
 use drabscan::log::Log;
 use drabscan::map::Map;
 use drabscan::report::{self, Gaps, Row, Selection};
 use drabscan::scan::Progress;
-use drabscan::search::{Hit, Query};
+use drabscan::search::{Filter, Hit, Query};
 use drabscan::text::{self, age, count, number, printable, size};
 use drabscan::volumes::Volumes;
 use eframe::egui;
-use std::cmp::Reverse;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -33,20 +34,42 @@ pub struct Data {
     pub problems: Vec<String>,
 }
 
-pub struct Found {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Sort {
+    #[default]
+    Largest,
+    Newest,
+    Oldest,
+    Name,
+}
+
+/// Everything that decides what a search answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Criteria {
     pub text: String,
+    pub filter: Filter,
+    pub sort: Sort,
+}
+
+pub struct Found {
+    pub criteria: Criteria,
+    pub problem: Option<String>,
     pub total: usize,
     pub hits: Vec<Hit>,
 }
 
 pub enum Message {
     Loaded(Box<Data>),
-    Found(Found),
+    Found(Box<Found>),
     Scan(Event),
     /// One folder of the queue has ended.
     Scanned(PathBuf, Result<String, job::Failed>),
     ScansEnded,
     Saved(Result<PathBuf, String>),
+    Apps(Vec<InstalledApp>, Vec<String>),
+    Uninstalling(String),
+    Uninstalled(String, Outcome),
+    BatchEnded,
 }
 
 /// Sends an answer back and asks the window to draw again.
@@ -111,23 +134,84 @@ fn read(store: &Store) -> Data {
     }
 }
 
-/// Folders first, then files from large to small.
-fn matches(scans: &[Index], text: &str) -> Vec<Hit> {
-    let mut hits = Query::new(text).run(&Selection::all(scans));
+/// Folders first, then files in the order asked for.
+fn matches(scans: &[Index], criteria: &Criteria) -> (Vec<Hit>, Option<String>) {
+    let query = Query::filtered(&criteria.text, criteria.filter.clone(), text::now());
+    let mut hits = if query.is_empty() { Vec::new() } else { query.run(&Selection::all(scans)) };
+    let name = |h: &Hit| {
+        let cut = h.path.iter().rposition(|&b| b == b'/' || b == b'\\').map_or(0, |at| at + 1);
+        h.path[cut..].to_ascii_lowercase()
+    };
     hits.sort_by(|a, b| {
-        let order = |h: &Hit| (h.size.is_some(), Reverse(h.size));
-        order(a).cmp(&order(b)).then_with(|| a.path.cmp(&b.path))
+        let folders_first = a.size.is_some().cmp(&b.size.is_some());
+        let asked = match criteria.sort {
+            Sort::Largest => b.size.cmp(&a.size),
+            Sort::Newest => b.modified.cmp(&a.modified),
+            Sort::Oldest => a.modified.cmp(&b.modified),
+            Sort::Name => name(a).cmp(&name(b)),
+        };
+        folders_first.then(asked).then_with(|| a.path.cmp(&b.path))
     });
-    hits
+    (hits, query.problem().map(str::to_string))
 }
 
-pub fn find(scans: Arc<Vec<Index>>, text: String, back: Back) {
+pub fn find(scans: Arc<Vec<Index>>, criteria: Criteria, back: Back) {
     std::thread::spawn(move || {
-        let mut hits = matches(&scans, &text);
+        let (mut hits, problem) = matches(&scans, &criteria);
         let total = hits.len();
         hits.truncate(SHOWN);
         hits.shrink_to_fit();
-        back.send(Message::Found(Found { text, total, hits }));
+        back.send(Message::Found(Box::new(Found { criteria, problem, total, hits })));
+    });
+}
+
+pub fn read_apps(apps: Arc<dyn Apps>, back: Back) {
+    std::thread::spawn(move || {
+        let (list, problems) = apps.list();
+        back.send(Message::Apps(list, problems));
+    });
+}
+
+/// Runs the batch, noting each result in the log, then reads the apps again.
+pub fn uninstall(
+    apps: Arc<dyn Apps>,
+    chosen: Vec<InstalledApp>,
+    control: Arc<Control>,
+    log: PathBuf,
+    back: Back,
+) {
+    std::thread::spawn(move || {
+        let note = |line: String| {
+            let written = log
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::OpenOptions::new().create(true).append(true).open(&log))
+                .and_then(|mut file| {
+                    writeln!(file, "{} UTC  {}", text::utc(text::now()), printable(line.as_bytes()))
+                });
+            if let Err(e) = written {
+                back.send(Message::Uninstalling(format!("Could not write the log: {e}")));
+            }
+        };
+        let of = chosen.len();
+        batch(&apps, &chosen, &control, |step| match step {
+            Step::Started(at, app) => {
+                note(format!("{}: uninstaller started", app.name));
+                let words = format!("{} of {of}: uninstalling {}", at + 1, app.name);
+                back.send(Message::Uninstalling(words));
+            }
+            Step::Waiting(app) => {
+                let words = format!("{} is still listed. Finish its window, or skip it.", app.name);
+                back.send(Message::Uninstalling(words));
+            }
+            Step::Ended(app, outcome) => {
+                note(format!("{}: {}", app.name, outcome.words()));
+                back.send(Message::Uninstalled(app.name.clone(), outcome));
+            }
+        });
+        back.send(Message::BatchEnded);
+        let (list, problems) = apps.list();
+        back.send(Message::Apps(list, problems));
     });
 }
 
@@ -135,7 +219,7 @@ pub fn find(scans: Arc<Vec<Index>>, text: String, back: Back) {
 pub enum Export {
     Rows(Vec<Vec<String>>),
     /// Every match, not only those on screen.
-    Search(Arc<Vec<Index>>, String),
+    Search(Arc<Vec<Index>>, Box<Criteria>),
 }
 
 pub const HEADERS: [&str; 4] = ["Name", "Path", "Bytes", "Details"];
@@ -144,9 +228,9 @@ pub fn save(export: Export, to: PathBuf, back: Back) {
     std::thread::spawn(move || {
         let rows = match export {
             Export::Rows(rows) => rows,
-            Export::Search(scans, text) => {
+            Export::Search(scans, criteria) => {
                 let now = text::now();
-                matches(&scans, &text).iter().map(|hit| hit_cells(hit, now)).collect()
+                matches(&scans, &criteria).0.iter().map(|hit| hit_cells(hit, now)).collect()
             }
         };
         let text = drabscan::export::csv(&HEADERS, rows);

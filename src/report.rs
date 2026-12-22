@@ -5,7 +5,17 @@ use crate::text::printable;
 use crate::volumes::{Kind, Volumes, is_inside};
 use std::collections::HashMap;
 
-const DAY: i64 = 86_400;
+pub(crate) const DAY: i64 = 86_400;
+/// The rows of the age breakdown, and the days each one stops short of.
+pub(crate) const AGES: [(&str, i64); 6] = [
+    ("Under 30 days", 30),
+    ("30 days to 6 months", 182),
+    ("6 to 12 months", 365),
+    ("1 to 2 years", 730),
+    ("2 to 5 years", 1826),
+    ("Over 5 years", i64::MAX),
+];
+pub(crate) const NO_USABLE_DATE: &str = "Other: no usable date";
 /// Files without a real date often claim 1970 or 1980.
 const FIRST_REAL_DATE: i64 = 315_619_200; // 1980-01-02
 
@@ -48,7 +58,7 @@ impl Row {
     }
 }
 
-fn date(modified: i64) -> Option<i64> {
+pub(crate) fn date(modified: i64) -> Option<i64> {
     let seconds = modified.div_euclid(1_000_000_000);
     (modified != NO_DATE && seconds >= FIRST_REAL_DATE).then_some(seconds)
 }
@@ -127,6 +137,11 @@ impl<'a> Part<'a> {
 
     pub fn files(&self) -> impl Iterator<Item = usize> {
         (0..self.index.files.len()).filter(|&f| self.has_dir(self.index.files.dir[f]))
+    }
+
+    /// Directly in the folder asked about, so in no project folder.
+    pub(crate) fn is_top(&self, dir: u32) -> bool {
+        self.depth[dir as usize] == 0
     }
 
     /// The name of `base`, when the view goes further up.
@@ -418,16 +433,9 @@ pub fn by_project(selection: &Selection, depth: u32) -> Vec<Row> {
 pub fn by_age(selection: &Selection, now: i64) -> Vec<Row> {
     // The last row also takes files dated in the future, allowing for a clock
     // that runs a little ahead.
-    let limits = [
-        ("Under 30 days", 30),
-        ("30 days to 6 months", 182),
-        ("6 to 12 months", 365),
-        ("1 to 2 years", 730),
-        ("2 to 5 years", 1826),
-        ("Over 5 years", i64::MAX),
-    ];
+    let limits = AGES;
     let mut rows: Vec<_> = limits.iter().map(|(name, _)| Row::new(*name)).collect();
-    rows.push(Row::other("Other: no usable date"));
+    rows.push(Row::other(NO_USABLE_DATE));
     for part in &selection.parts {
         for file in part.files() {
             let days = date(part.index.files.modified[file]).map(|d| (now - d).div_euclid(DAY));
