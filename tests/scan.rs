@@ -459,3 +459,19 @@ fn a_share_connected_behind_the_scan_is_still_named() {
         assert_eq!(index.total_size(), 9);
     }
 }
+
+/// The same NAS can be connected by name one day and by address the next.
+#[test]
+fn a_share_reconnected_under_another_address_is_the_same_drive() {
+    let f = Folder::new();
+    f.write("show/a.txt", &[1; 5]);
+    let at = |source: &str| Volumes {
+        drives: vec![Drive { path: f.root.clone(), kind: Kind::Network, source: source.into() }],
+    };
+    let (mut inner, _) = scan(&f.root.join("show"), &at("//nas.example/far"), None);
+    inner.scanned_at -= 100;
+    f.write("show/b.txt", &[1; 6]);
+    let (outer, _) = scan(&f.root, &at("//192.0.2.7/far/"), None);
+    let scans = [inner, outer];
+    assert_eq!(Selection::all(&scans).total(), (11, 2));
+}

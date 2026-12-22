@@ -147,7 +147,10 @@ Rust and Git are separate programs. Remove them only if nothing else needs them.
 - If a network share is not connected, or a folder that had files is suddenly
   empty, drabscan keeps the last good scan. `--replace` overrules that.
 - A folder you scan by itself counts with its newest scan, also in reports about
-  the folder around it.
+  the folder around it. If the folder around it was scanned while that drive was
+  not connected, both count and the report says so. If the same place is now
+  connected under another name or address, only the newer scan counts and the
+  report says that too.
 
 ## Known limits
 

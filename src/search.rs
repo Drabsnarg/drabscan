@@ -2,6 +2,7 @@
 
 use crate::index::NO_DATE;
 use crate::report::Selection;
+use std::collections::HashSet;
 
 pub struct Hit {
     pub path: Vec<u8>,
@@ -37,6 +38,8 @@ impl Query {
     pub fn run(&self, selection: &Selection) -> Vec<Hit> {
         let mut hits = Vec::new();
         let mut buffer = Vec::new();
+        // Two scans can each hold the same folder; it is still one folder.
+        let mut folders = HashSet::new();
         for part in &selection.parts {
             let index = part.index;
             for (id, dir) in index.dirs.iter().enumerate() {
@@ -44,7 +47,7 @@ impl Query {
                 // A folder scanned by itself has its name in the scan around it.
                 let name = if id == part.base { part.own_name() } else { Some(&*dir.name) };
                 let Some(name) = name.filter(|_| part.has_dir(id)) else { continue };
-                if self.matches(name, &mut buffer) {
+                if self.matches(name, &mut buffer) && folders.insert(index.dir_path(id)) {
                     hits.push(Hit { path: index.dir_path(id), size: None, modified: NO_DATE });
                 }
             }

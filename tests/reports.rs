@@ -1,6 +1,6 @@
 //! Questions answered from a saved index, on made-up data.
 
-use drabscan::index::{Builder, Index, NewFile};
+use drabscan::index::{Builder, Index, NewFile, SkipReason, Skipped};
 use drabscan::report::{self, Selection};
 use drabscan::search::Query;
 
@@ -245,38 +245,109 @@ fn absurd_sizes_do_not_wrap_around() {
     assert!(report::archive(&all, 1, 1000, 1, NOW).enough);
 }
 
-/// A share was scanned inside `/data`, then disconnected, then `/data` again.
-fn parent_rescanned_without_the_share(folder_left_behind: bool) -> Vec<Index> {
-    let mut share = index_of("/data/nas", NOW - 100, &[("show/clip.mov", 700, 5)]);
-    share.network = true;
-    share.drive = b"/data/nas nas.example".to_vec();
-    let mut b = Builder::new(b"/data".to_vec(), NOW);
+/// What the surrounding scan found where the inner scan's folder is.
+#[derive(Clone, Copy)]
+enum There {
+    Gone,
+    Empty,
+    /// Local files, 40 bytes.
+    Files,
+    /// A connected drive it was told to stay off.
+    Skipped,
+}
+
+/// One situation: `/data` and `/data/nas` (700 bytes) were scanned separately.
+struct Case {
+    what: &'static str,
+    /// Drives the surrounding scan read, its own first, and where that came from.
+    outer: (&'static [&'static str], &'static str),
+    /// The drive of the inner scan, and where it came from.
+    inner: (&'static str, &'static str),
+    there: There,
+    outer_is_newer: bool,
+    total: u64,
+    note: Option<&'static str>,
+}
+
+#[rustfmt::skip]
+const CASES: &[Case] = &[
+    Case { what: "one drive, parent scanned again", outer: (&["/"], "disk"), inner: ("/", "disk"),
+        there: There::Empty, outer_is_newer: true, total: 3, note: None },
+    Case { what: "one drive, folder scanned again", outer: (&["/"], "disk"), inner: ("/", "disk"),
+        there: There::Files, outer_is_newer: false, total: 703, note: None },
+    Case { what: "share disconnected, empty folder left", outer: (&["/"], "disk"),
+        inner: ("/data/nas", "//nas/m"), there: There::Empty, outer_is_newer: true,
+        total: 703, note: Some("not seen") },
+    Case { what: "share disconnected, folder gone", outer: (&["/"], "disk"),
+        inner: ("/data/nas", "//nas/m"), there: There::Gone, outer_is_newer: true,
+        total: 703, note: Some("not seen") },
+    Case { what: "share disconnected, local files put in its folder", outer: (&["/"], "disk"),
+        inner: ("/data/nas", "//nas/m"), there: There::Files, outer_is_newer: true,
+        total: 743, note: Some("not seen") },
+    Case { what: "same place, share now reached by another address", outer: (&["/data"], "//10.0.0.2/m"),
+        inner: ("/data", "//nas/m"), there: There::Files, outer_is_newer: true,
+        total: 43, note: Some("other source") },
+    Case { what: "plugged-in drive removed", outer: (&["/"], "disk"), inner: ("/data/nas", "usb"),
+        there: There::Empty, outer_is_newer: true, total: 703, note: Some("not seen") },
+    Case { what: "plugged-in drive still there and read", outer: (&["/", "/data/nas"], "disk"),
+        inner: ("/data/nas", "usb"), there: There::Files, outer_is_newer: true,
+        total: 43, note: None },
+    Case { what: "share inside a share, the inner one disconnected", outer: (&["/data"], "//a/x"),
+        inner: ("/data/nas", "//b/y"), there: There::Empty, outer_is_newer: true,
+        total: 703, note: Some("not seen") },
+    Case { what: "share connected and not picked", outer: (&["/"], "disk"),
+        inner: ("/data/nas", "//nas/m"), there: There::Skipped, outer_is_newer: true,
+        total: 703, note: None },
+    Case { what: "share mounted over local files, then scanned", outer: (&["/"], "disk"),
+        inner: ("/data/nas", "//nas/m"), there: There::Files, outer_is_newer: false,
+        total: 743, note: None },
+];
+
+fn scans_of(case: &Case) -> Vec<Index> {
+    let mut inner = index_of("/data/nas", NOW - 50, &[("show/clip.mov", 700, 5)]);
+    (inner.drives, inner.source) = (vec![case.inner.0.into()], case.inner.1.into());
+    let when = if case.outer_is_newer { NOW } else { NOW - 100 };
+    let mut b = Builder::new(b"/data".to_vec(), when);
     b.add_file(0, NewFile { name: b"a.txt", size: 3, modified: 0, codec: 0 });
-    if folder_left_behind {
-        b.add_dir(0, b"nas");
+    match case.there {
+        There::Gone => {}
+        There::Empty => drop(b.add_dir(0, b"nas")),
+        There::Files => {
+            let nas = b.add_dir(0, b"nas");
+            b.add_file(nas, NewFile { name: b"local.bin", size: 40, modified: 0, codec: 0 });
+        }
+        There::Skipped => b.index().skipped.push(Skipped {
+            path: b"/data/nas".to_vec(),
+            dir: 0,
+            reason: SkipReason::Network,
+            source: case.inner.1.into(),
+        }),
     }
-    let mut parent = b.finish();
-    parent.drive = b"/ disk".to_vec();
-    vec![share, parent]
+    let mut outer = b.finish();
+    outer.drives = case.outer.0.iter().map(|d| d.as_bytes().to_vec()).collect();
+    outer.source = case.outer.1.into();
+    vec![inner, outer]
 }
 
+/// Which saved scan counts for each path, and when the report has to say so.
 #[test]
-fn a_parent_rescan_does_not_hide_a_disconnected_share() {
-    for folder_left_behind in [true, false] {
-        let scans = parent_rescanned_without_the_share(folder_left_behind);
+fn which_scan_counts() {
+    for case in CASES {
+        let scans = scans_of(case);
         let all = Selection::all(&scans);
-        assert_eq!(all.total(), (703, 2), "{folder_left_behind}");
-        assert_eq!(Query::new("clip").run(&all).len(), 1);
-        assert_eq!(Query::new("nas").run(&all).len(), 1, "the folder is found once");
-        let at = |path: &str| Selection::at(&scans, path.as_bytes()).map(|s| s.total());
-        assert_eq!(at("/data/nas"), Some((700, 1)));
-        assert_eq!(at("/data"), Some((703, 2)));
+        assert_eq!(all.total().0, case.total, "{}", case.what);
+        let notes: Vec<_> = all.notes.iter().map(|n| n.why.short()).collect();
+        assert_eq!(notes, case.note.into_iter().collect::<Vec<_>>(), "{}", case.what);
+        // Asking about the parent says the same as asking about everything.
+        let parent = Selection::at(&scans, b"/data").unwrap();
+        assert_eq!(parent.total().0, case.total, "{}", case.what);
+        // Every counted file can be found, and no folder comes up twice.
+        let found = |query: &str| Query::new(query).run(&all).len();
+        assert_eq!(found("clip"), (case.total >= 700) as usize, "{}", case.what);
+        assert_eq!(found("local.bin"), (case.total % 100 == 43) as usize, "{}", case.what);
+        assert!(found("nas") <= 1, "{}", case.what);
+        // The folder itself holds everything but `a.txt`.
+        let folder = Selection::at(&scans, b"/data/nas").map(|s| s.total().0);
+        assert_eq!(folder.unwrap_or(0), case.total - 3, "{}", case.what);
     }
-}
-
-#[test]
-fn a_rescan_of_the_same_drive_still_replaces_the_inner_scan() {
-    let mut scans = parent_rescanned_without_the_share(true);
-    scans[1].drive = scans[0].drive.clone();
-    assert_eq!(Selection::all(&scans).total(), (3, 1));
 }

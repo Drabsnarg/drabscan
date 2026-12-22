@@ -19,11 +19,11 @@ cleanup() {
 trap cleanup EXIT
 
 samples=$(cd "$(dirname "$0")/../tests/fixtures" && pwd)
-mkdir -p "$work"/{one/Harbor,two/Market,disk/local,disk/mnt/one,disk/mnt/two,data}
+mkdir -p "$work"/{one/Harbor,two/Market,disk/local,disk/mnt/one,disk/mnt/two,data,data2}
 cp "$samples"/prores_hq.mov "$samples"/dnxhr_hq.mov "$work/one/Harbor/"
 cp "$samples"/h264.mp4 "$work/two/Market/"
 cp "$samples"/hevc.mp4 "$work/disk/local/"
-chmod 755 "$work"; chown -R "$account" "$work"/{data,disk}
+chmod 755 "$work"; chown -R "$account" "$work"/{data,data2,disk}
 
 ssh-keygen -q -t ed25519 -N '' -f "$work/host"; ssh-keygen -q -t ed25519 -N '' -f "$work/key"
 cp "$work/key.pub" "$work/allowed"; chmod 600 "$work/allowed"
@@ -35,7 +35,7 @@ sshd_pid=$!
 for _ in $(seq 50); do (: </dev/tcp/127.0.0.1/42022) 2>/dev/null && break; sleep 0.1; done
 connect() {
   local share=$1
-  sshfs "root@127.0.0.1:$work/$share" "$work/disk/mnt/$share" -p 42022 -o allow_other \
+  sshfs "root@127.0.0.1:$work/$share${2:-}" "$work/disk/mnt/$share" -p 42022 -o allow_other \
     -o "IdentityFile=$work/key,StrictHostKeyChecking=no,UserKnownHostsFile=/dev/null,LogLevel=ERROR"
 }
 connect one
@@ -79,6 +79,23 @@ check "and its last scan is kept" 'as_user "$program" report "$mnt/one" --by cod
 # A rescan of the folder around a disconnected share keeps the share's files.
 as_user "$program" scan "$work/disk" >/dev/null
 check "a rescan of the parent keeps the disconnected share" 'as_user "$program" report "$mnt/one" --by codec | grep -q "ProRes 422 HQ" && as_user "$program" report "$work/disk" --by codec | grep -q "ProRes 422 HQ"'
+
+# Local files put into the share's empty folder count beside the share's own.
+printf 'local' >"$mnt/one/local.bin"
+as_user "$program" scan "$work/disk" >/dev/null
+check "local files in the empty folder are found" 'as_user "$program" find local.bin | grep -q "local.bin" && as_user "$program" report "$mnt/one" --by codec | grep -q "ProRes 422 HQ"'
+rm "$mnt/one/local.bin"
+
+# The same share, reconnected under a slightly different address.
+connect one
+as_user env DRABSCAN_DATA="$work/data2" "$program" scan "$mnt/one/Harbor" >/dev/null
+fusermount3 -u "$mnt/one"
+connect one /
+cp "$samples"/h264.mp4 "$work/one/Harbor/later.mp4"
+sleep 1
+as_user env DRABSCAN_DATA="$work/data2" "$program" scan "$mnt/one" >/dev/null
+check "a new address does not hide the newer scan" 'as_user env DRABSCAN_DATA="$work/data2" "$program" find later | grep -q later.mp4'
+fusermount3 -u "$mnt/one"
 
 # A share that is connected while a slow local scan is running.
 fusermount3 -u "$mnt/two"

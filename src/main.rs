@@ -3,7 +3,7 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use drabscan::index::{Index, NO_DATE, SkipReason, Store};
 use drabscan::log::Log;
-use drabscan::report::{self, Row, Selection};
+use drabscan::report::{self, Row, Selection, Why};
 use drabscan::scan::{self, Options, Progress};
 use drabscan::search::Query;
 use drabscan::text::{self, age, count, number, printable, size};
@@ -604,6 +604,24 @@ fn print_gaps(
                 format!("  ({})", printable(source.as_bytes()))
             };
             writeln!(out, "  {}{from}", printable(path))?;
+        }
+    }
+    // A scan's own result is about one scan only.
+    let now = text::now();
+    for note in &chosen.notes {
+        let path = printable(&note.path);
+        let when = age(now, note.scanned_at);
+        match &note.why {
+            Why::NotSeen => writeln!(
+                out,
+                "\n{path} was not connected when the folder around it was scanned. Its files are from the scan {when}."
+            )?,
+            Why::OtherSource { was, now } => writeln!(
+                out,
+                "\n{path} was scanned {when} as {}, and since then as {}. Only the newer scan is counted. Scan {path} again if these are different drives.",
+                printable(was.as_bytes()),
+                printable(now.as_bytes())
+            )?,
         }
     }
     if online > 0 {

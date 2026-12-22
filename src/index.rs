@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 8] = b"DRABSCAN";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const HEADER: usize = 16;
 
 /// Stands in for a date the system could not give.
@@ -97,10 +97,11 @@ pub struct Index {
     pub scanned_at: i64,
     /// On a network drive when it was scanned.
     pub network: bool,
-    /// Which drive held it: where that drive was mounted and what from. Two
-    /// scans on different drives are of different files, even if one path is
-    /// inside the other.
-    pub drive: Vec<u8>,
+    /// Where the drives whose files it read were mounted. The first one holds
+    /// the root; the others are drives of this computer mounted below it.
+    pub drives: Vec<Vec<u8>>,
+    /// What the root's drive was connected to, such as `//nas/media`.
+    pub source: String,
     /// Saved partway through reading codecs.
     pub interrupted: bool,
     /// Links that were seen and not followed.
@@ -131,7 +132,8 @@ impl Builder {
                 root,
                 scanned_at,
                 network: false,
-                drive: Vec::new(),
+                drives: vec![Vec::new()],
+                source: String::new(),
                 interrupted: false,
                 links: 0,
                 // Folder 0 is the root. It is its own parent and has no name.
@@ -330,7 +332,9 @@ impl Index {
         put(&mut out, &self.typed);
         out.extend(self.scanned_at.to_le_bytes());
         out.push(self.network as u8);
-        put(&mut out, &self.drive);
+        out.extend((self.drives.len() as u64).to_le_bytes());
+        self.drives.iter().for_each(|drive| put(&mut out, drive));
+        put(&mut out, self.source.as_bytes());
         out.push(self.interrupted as u8);
         out.extend(self.links.to_le_bytes());
 
@@ -372,7 +376,9 @@ impl Index {
         let typed = r.bytes()?.to_vec();
         let scanned_at = i64::from_le_bytes(r.array()?);
         let network = r.array::<1>()?[0] != 0;
-        let drive = r.bytes()?.to_vec();
+        let drives =
+            (0..r.count(8)?).map(|_| r.bytes().map(<[u8]>::to_vec)).collect::<Option<Vec<_>>>()?;
+        let source = r.string()?;
         let interrupted = r.array::<1>()?[0] != 0;
         let links = u64::from_le_bytes(r.array()?);
         let codecs = (0..r.count(8)?).map(|_| r.string()).collect::<Option<Vec<_>>>()?;
@@ -422,6 +428,7 @@ impl Index {
         let sound = files.dir.iter().all(known_dir)
             && unread.iter().all(|u| known_dir(&u.dir))
             && skipped.iter().all(|s| known_dir(&s.dir))
+            && !drives.is_empty()
             && files.codec.iter().all(|&c| (c as usize) < codec::FIXED.len() + codecs.len())
             && files.name_end.is_sorted()
             && files.name_end.last().map_or(0, |&e| e as usize) == files.names.len()
@@ -431,7 +438,8 @@ impl Index {
             typed,
             scanned_at,
             network,
-            drive,
+            drives,
+            source,
             interrupted,
             links,
             dirs,

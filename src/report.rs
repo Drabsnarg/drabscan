@@ -48,6 +48,37 @@ pub struct Selection<'a> {
     /// The folders asked about. Projects are counted from these.
     pub views: Vec<Vec<u8>>,
     pub parts: Vec<Part<'a>>,
+    /// Where it was not certain which scan to believe.
+    pub notes: Vec<Note>,
+}
+
+/// An older scan of a folder that a newer scan around it does not simply replace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub path: Vec<u8>,
+    /// When that older scan was made.
+    pub scanned_at: i64,
+    pub why: Why,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Why {
+    /// The newer scan did not read the drive: disconnected or unplugged. The
+    /// older scan still counts.
+    NotSeen,
+    /// The same place was connected to something else, which may or may not be
+    /// the same files under another address. Counting both could count every
+    /// file twice, so only the newer scan counts.
+    OtherSource { was: String, now: String },
+}
+
+impl Why {
+    pub fn short(&self) -> &'static str {
+        match self {
+            Why::NotSeen => "not seen",
+            Why::OtherSource { .. } => "other source",
+        }
+    }
 }
 
 pub struct Part<'a> {
@@ -117,46 +148,70 @@ impl<'a> Selection<'a> {
     /// newest scan of a folder is the one that counts.
     pub fn all(indexes: &'a [Index]) -> Selection<'a> {
         let current = current(indexes);
-        let mut selection = Selection { views: Vec::new(), parts: Vec::new() };
+        let mut selection = Selection::empty();
         for index in &current {
-            let nested = current.iter().any(|i| !std::ptr::eq(*i, *index) && i.covers(&index.root));
+            // Inside another scan's folder, whether or not that scan read it.
+            let nested = current.iter().any(|i| names_between(i, 0, index).is_some());
             if !nested {
                 selection.add_view(index, 0, index.root.clone(), &current);
             }
         }
+        // A scan of a drive that the scan around it did not see has no view of
+        // its own, but is part of that view. See `add_view`.
+        selection.notes = notes(indexes, &current);
         selection
     }
 
     /// One folder, taken from the scans that hold it.
     pub fn at(indexes: &'a [Index], path: &[u8]) -> Option<Selection<'a>> {
         let current = current(indexes);
-        let holding = current.iter().filter_map(|index| {
-            let base = index.find_dir(path)?;
-            let mut up = base;
-            let replaced = replaced(index, &current);
-            while up != 0 && !replaced.contains(&up) {
-                up = index.dirs[up as usize].parent;
-            }
-            (up == 0).then_some((*index, base))
-        });
-        // A scan of a share knows more about it than any scan from outside.
-        let holding: Vec<_> = holding.collect();
+        let holding: Vec<_> = current
+            .iter()
+            .filter_map(|index| {
+                let base = index.find_dir(path)?;
+                let mut up = base;
+                let replaced = replaced(index, &current);
+                while up != 0 && !replaced.contains(&up) {
+                    up = index.dirs[up as usize].parent;
+                }
+                (up == 0).then_some((*index, base))
+            })
+            .collect();
+        // A scan of a drive knows more about it than one that never saw it.
         let outside =
             |index: &Index| holding.iter().any(|(c, _)| !saw(index, c) && index.covers(&c.root));
         let inside = holding.iter().filter(|(index, _)| !outside(index));
-        let (index, base) = *inside.max_by_key(|(index, _)| index.scanned_at)?;
-        let mut selection = Selection { views: Vec::new(), parts: Vec::new() };
-        selection.add_view(index, base, index.dir_path(base), &current);
+        let &(index, base) = inside.max_by_key(|(index, _)| index.scanned_at)?;
+        let mut selection = Selection::empty();
+        let view = index.dir_path(base);
+        selection.add_view(index, base, view, &current);
+        // Files the scan around it found in the same folder are other files.
+        let around = holding.iter().filter(|(index, _)| outside(index));
+        if let Some(&(other, base)) = around.max_by_key(|(index, _)| index.scanned_at) {
+            let part = Part::new(other, base, 0, Vec::new(), &replaced(other, &current));
+            if part.files().next().is_some() {
+                selection.parts.push(part);
+            }
+        }
+        let asked = key(path);
+        selection.notes = notes(indexes, &current);
+        selection.notes.retain(|n| {
+            let noted = key(&n.path);
+            is_inside(&noted, &asked) || is_inside(&asked, &noted)
+        });
         Some(selection)
     }
 
-    /// Adds a folder of `index`, and the newer scans of folders inside it.
+    fn empty() -> Selection<'a> {
+        Selection { views: Vec::new(), parts: Vec::new(), notes: Vec::new() }
+    }
+
+    /// Adds a folder of `index`, and the other scans of folders inside it.
     fn add_view(&mut self, index: &'a Index, base: u32, path: Vec<u8>, current: &[&'a Index]) {
         let view = self.views.len();
         self.parts.push(Part::new(index, base, view, Vec::new(), &replaced(index, current)));
         for inner in current {
             if !std::ptr::eq(*inner, index)
-                && index.covers(&inner.root)
                 && let Some(lead) = names_between(index, base, inner)
             {
                 self.parts.push(Part::new(inner, 0, view, lead, &replaced(inner, current)));
@@ -172,11 +227,15 @@ impl<'a> Selection<'a> {
     }
 }
 
-/// Whether a scan by `by` of a folder around `index` looked at the same files.
-/// A scan never goes onto a network drive below it, and once that drive is
-/// disconnected its folder looks empty or is gone.
+/// Whether a scan by `by` of a folder around `index` read the drive that
+/// `index` is on. It never goes onto a network drive below it, and a drive that
+/// has been disconnected leaves an empty folder or none.
+///
+/// This one question decides which scan counts:
+/// - yes: the newer of the two counts for that folder.
+/// - no: they looked at different files, so both count.
 fn saw(by: &Index, index: &Index) -> bool {
-    !index.network || by.drive == index.drive
+    by.drives.contains(&index.drives[0])
 }
 
 /// The scans that still say something: a scan is dropped once a newer one has
@@ -184,22 +243,51 @@ fn saw(by: &Index, index: &Index) -> bool {
 fn current(indexes: &[Index]) -> Vec<&Index> {
     let mut kept = Vec::new();
     for (at, index) in indexes.iter().enumerate() {
-        let outdated = indexes.iter().enumerate().any(|(other, by)| {
-            let newer = by.scanned_at > index.scanned_at;
-            // The same folder under two names, scanned in the same second.
-            let twin = by.scanned_at == index.scanned_at && other < at && index.covers(&by.root);
-            other != at && saw(by, index) && by.covers(&index.root) && (newer || twin)
-        });
-        if !outdated {
+        if replacement(indexes, at).is_none() {
             kept.push(index);
         }
     }
     kept
 }
 
+/// The newest scan that makes the one at `at` out of date.
+fn replacement(indexes: &[Index], at: usize) -> Option<&Index> {
+    let index = &indexes[at];
+    let newer = indexes.iter().enumerate().filter(|&(other, by)| {
+        let newer = by.scanned_at > index.scanned_at;
+        // The same folder under two names, scanned in the same second.
+        let twin = by.scanned_at == index.scanned_at && other < at && index.covers(&by.root);
+        other != at && saw(by, index) && by.covers(&index.root) && (newer || twin)
+    });
+    newer.map(|(_, by)| by).max_by_key(|by| by.scanned_at)
+}
+
+/// What the person should be told about scans that overlap.
+fn notes(indexes: &[Index], current: &[&Index]) -> Vec<Note> {
+    let mut notes = Vec::new();
+    for (at, index) in indexes.iter().enumerate() {
+        let note = |why| Note { path: index.root.clone(), scanned_at: index.scanned_at, why };
+        if let Some(by) = replacement(indexes, at) {
+            // The same drive, but connected to something with another name.
+            if by.drives[0] == index.drives[0] && by.source != index.source {
+                let (was, now) = (index.source.clone(), by.source.clone());
+                notes.push(note(Why::OtherSource { was, now }));
+            }
+        } else if current
+            .iter()
+            .any(|by| by.scanned_at > index.scanned_at && !saw(by, index) && by.covers(&index.root))
+        {
+            notes.push(note(Why::NotSeen));
+        }
+    }
+    notes
+}
+
 /// The folders of `index` that another current scan has newer facts about.
 fn replaced(index: &Index, current: &[&Index]) -> Vec<u32> {
-    let others = current.iter().filter(|i| !std::ptr::eq(**i, index) && index.covers(&i.root));
+    let others = current
+        .iter()
+        .filter(|i| !std::ptr::eq(**i, index) && saw(index, i) && index.covers(&i.root));
     others.filter_map(|i| index.find_dir(&i.root)).collect()
 }
 
@@ -293,6 +381,9 @@ pub fn by_project(selection: &Selection, depth: u32) -> Vec<Row> {
             rows[row_of[index.files.dir[file] as usize]].add(index, file);
         }
         let skipped = index.skipped.iter().filter(|s| s.reason != SkipReason::System);
+        // Left out of this scan, but counted from a scan of its own.
+        let counted = |path: &[u8]| selection.parts.iter().any(|p| key(&p.index.root) == key(path));
+        let skipped = skipped.filter(|s| !counted(&s.path));
         for dir in index.unread.iter().map(|u| u.dir).chain(skipped.map(|s| s.dir)) {
             if part.has_dir(dir) {
                 rows[row_of[dir as usize]].incomplete = true;

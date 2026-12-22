@@ -79,11 +79,13 @@ pub fn run(mut options: Options) -> io::Result<(Index, Summary)> {
     builder.index().typed = plain_bytes(options.typed);
     builder.index().network = guard.is_network;
     if let Some(home) = &guard.home {
-        let mut drive = path_key(&home.path);
-        drive.push(0);
-        drive.extend_from_slice(home.source.as_bytes());
-        builder.index().drive = drive;
+        builder.index().drives = vec![path_key(&home.path)];
+        builder.index().source = home.source.clone();
     }
+    // Drives of this computer mounted below are read as part of the scan.
+    let below = options.volumes.below(options.root).into_iter();
+    let read = below.filter(|d| d.kind == Kind::Local).map(|d| path_key(&d.path));
+    builder.index().drives.extend(read);
     if let Some(old) = options.old {
         // Keeps codec numbers the same, so they can be copied over as they are.
         builder.index().codecs = old.codecs.clone();
