@@ -134,6 +134,8 @@ pub struct App {
     inbox: Receiver<Message>,
     pub(crate) data: Option<Data>,
     loading: bool,
+    /// Counts the times the saved scans were loaded.
+    loaded: u64,
 
     tab: Tab,
     focus: usize,
@@ -192,6 +194,7 @@ impl App {
             inbox,
             data: None,
             loading: false,
+            loaded: 0,
             tab: Tab::Project,
             focus: 0,
             slices: Vec::new(),
@@ -278,6 +281,7 @@ impl App {
         self.picked = None;
         self.focus = 0;
         self.loading = true;
+        self.loaded += 1;
         work::load(self.store.clone_folder(), self.back.clone());
     }
 
@@ -384,7 +388,7 @@ impl App {
         let text = self.query.trim().to_string();
         let (filter, _) = self.narrow.filter();
         // Nothing asked for lists everything.
-        Some(Criteria { text, filter, sort: self.order })
+        Some(Criteria { text, filter, sort: self.order, loaded: self.loaded })
     }
 
     /// Looks for it, one search at a time.

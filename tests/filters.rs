@@ -173,3 +173,41 @@ fn folders_can_be_asked_for_beside_types_of_file() {
     let filter = Filter { extensions: vec!["mov".into()], folders_too: true, ..Filter::default() };
     assert_eq!(names(filter, ""), ["Harbor Film", "Market", "proxy", "take1.mov"]);
 }
+
+#[test]
+fn a_folder_scanned_again_by_itself_still_counts_around_it() {
+    let scan = |root: &str, at: i64, files: &[(&str, &str, u64)]| {
+        let mut b = Builder::new(root.into(), at);
+        let mut dirs = std::collections::HashMap::new();
+        for &(folder, name, size) in files {
+            let mut parent = 0;
+            let mut path = String::new();
+            for part in folder.split('/') {
+                path = format!("{path}/{part}");
+                parent =
+                    *dirs.entry(path.clone()).or_insert_with(|| b.add_dir(parent, part.as_bytes()));
+            }
+            let modified = at * 1_000_000_000;
+            b.add_file(parent, NewFile { name: name.as_bytes(), size, modified, codec: 0 });
+        }
+        b.finish()
+    };
+    let old = [("a", "one", 1), ("a/zed", "big", 10), ("other", "half", 500)];
+    let mut scans = vec![scan("/e", NOW - 100, &old), scan("/e/a/zed", NOW, &[])];
+    scans[1].files = Default::default();
+    let mut newer = Builder::new(b"/e/a/zed".to_vec(), NOW);
+    let file = NewFile { name: b"big", size: 1000, modified: NOW * 1_000_000_000, codec: 0 };
+    newer.add_file(0, file);
+    scans[1] = newer.finish();
+    let selection = Selection::all(&scans);
+    let query = Query::filtered("", Filter { only: Some(Only::Folders), ..Filter::default() }, NOW);
+    let listed = |order| {
+        let top = query.top(&selection, order, 100);
+        let name = |p: &[u8]| String::from_utf8_lossy(p).rsplit('/').next().unwrap().to_string();
+        top.hits.iter().map(|h| (name(&h.path), h.holds.unwrap())).collect::<Vec<_>>()
+    };
+    let as_told =
+        |all: &[(&str, u64)]| all.iter().map(|&(n, s)| (n.to_string(), s)).collect::<Vec<_>>();
+    assert_eq!(listed(Order::Largest), as_told(&[("a", 1001), ("zed", 1000), ("other", 500)]));
+    assert_eq!(listed(Order::Name), as_told(&[("a", 1001), ("other", 500), ("zed", 1000)]));
+}

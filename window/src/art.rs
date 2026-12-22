@@ -44,6 +44,8 @@ type Queue = Arc<(Mutex<Vec<Want>>, Condvar)>;
 
 pub struct Art {
     queue: Queue,
+    /// Icons by kind read no drive, so a slow one never holds them up.
+    kinds: Queue,
     answers: Receiver<(Want, Got)>,
     held: HashMap<Want, Held>,
 }
@@ -56,11 +58,13 @@ const TEXT_BYTES: usize = 6000;
 
 impl Art {
     pub fn new(ctx: egui::Context) -> Art {
-        let queue: Queue = Arc::default();
+        let (queue, kinds): (Queue, Queue) = Default::default();
         let (send, answers) = channel();
-        let mine = queue.clone();
-        std::thread::spawn(move || work(&mine, &send, &ctx));
-        Art { queue, answers, held: HashMap::new() }
+        for mine in [&queue, &kinds] {
+            let (mine, send, ctx) = (mine.clone(), send.clone(), ctx.clone());
+            std::thread::spawn(move || work(&mine, &send, &ctx));
+        }
+        Art { queue, kinds, answers, held: HashMap::new() }
     }
 
     /// Takes in what has arrived since the last frame.
@@ -86,7 +90,11 @@ impl Art {
             self.held.clear();
         }
         self.held.insert(want.clone(), Held::Waiting);
-        let (list, bell) = &*self.queue;
+        let queue = match want {
+            Want::Kind { .. } => &self.kinds,
+            _ => &self.queue,
+        };
+        let (list, bell) = &**queue;
         let mut list = list.lock().unwrap_or_else(|e| e.into_inner());
         list.push(want.clone());
         if list.len() > WAITING {
@@ -255,7 +263,16 @@ mod system {
         // SAFETY: the two bitmaps this hands out are freed below.
         unsafe {
             GetIconInfo(icon, &mut info).ok()?;
-            let pixels = from_bitmap(info.hbmColor);
+            // Icons come with their edges not yet multiplied by how solid they are.
+            let pixels = from_bitmap(info.hbmColor).map(|mut pixels| {
+                for p in pixels.rgba.as_chunks_mut::<4>().0 {
+                    let alpha = u16::from(p[3]);
+                    for c in &mut p[..3] {
+                        *c = (u16::from(*c) * alpha / 255) as u8;
+                    }
+                }
+                pixels
+            });
             let _ = DeleteObject(info.hbmColor.into());
             let _ = DeleteObject(info.hbmMask.into());
             pixels

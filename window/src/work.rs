@@ -40,6 +40,8 @@ pub struct Criteria {
     pub text: String,
     pub filter: Filter,
     pub sort: Order,
+    /// Which loading of the saved scans was asked.
+    pub loaded: u64,
 }
 
 pub struct Found {
@@ -261,16 +263,13 @@ pub fn file_name(places: &[Vec<u8>], now: i64) -> String {
 /// Saves the list under two lines that say what it is of and when.
 pub fn save(export: Export, places: Vec<Vec<u8>>, to: PathBuf, back: Back) {
     std::thread::spawn(move || {
-        let rows = match export {
-            Export::Rows(rows) => rows,
+        let now = text::now();
+        // Rows are made one at a time: a whole drive is millions of them.
+        let rows: Box<dyn Iterator<Item = Vec<String>>> = match export {
+            Export::Rows(rows) => Box::new(rows.into_iter()),
             Export::Search(scans, criteria) => {
-                let now = text::now();
-                matches(&scans, &criteria, usize::MAX)
-                    .0
-                    .hits
-                    .iter()
-                    .map(|hit| hit_cells(hit, now))
-                    .collect()
+                let hits = matches(&scans, &criteria, usize::MAX).0.hits;
+                Box::new(hits.into_iter().map(move |hit| hit_cells(&hit, now)))
             }
         };
         let drives = places.iter().map(|p| drive_name(p)).collect::<Vec<_>>().join("; ");

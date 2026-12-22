@@ -67,9 +67,14 @@ impl<'a> Told<'a> {
     }
 }
 
+fn far(told: &Told, networks: &[Vec<u8>]) -> bool {
+    networks.iter().any(|root| is_inside(&told.hit.path, root))
+}
+
 /// The icon for a hit, or a plain drawing of one while there is none.
-fn icon(ui: &Ui, art: &mut Art, told: &Told, rect: Rect) {
-    let own = matches!(told.extension.as_str(), "exe" | "lnk" | "ico");
+fn icon(ui: &Ui, art: &mut Art, told: &Told, rect: Rect, networks: &[Vec<u8>]) {
+    // Shortcuts are left to the system's plain icon: theirs may point anywhere.
+    let own = matches!(told.extension.as_str(), "exe" | "ico") && !far(told, networks);
     let mut texture = None;
     if own && let Some(path) = open::system_path(&told.hit.path) {
         texture = art.picture(&Want::Own(path));
@@ -293,6 +298,7 @@ impl App {
         }
         ui.painter().hline(head.x_range(), head.bottom(), Stroke::new(1.0, LINE));
 
+        let networks = self.networks();
         let Some(found) = &self.found else { return };
         let (art, chosen) = (&mut self.art, &self.chosen);
         let body = FontId::proportional(13.0);
@@ -312,7 +318,7 @@ impl App {
                         pos2(name.left(), rect.center().y - side / 2.0),
                         vec2(side, side),
                     );
-                    icon(ui, art, &told, spot);
+                    icon(ui, art, &told, spot, &networks);
                     let words = name.with_min_x(spot.right() + 8.0);
                     line(ui, words, &told.name, body.clone(), CREAM, false);
                     let fits = (folder.width() / 6.4) as usize;
@@ -401,6 +407,7 @@ impl App {
 
     fn preview(&mut self, ui: &mut Ui, hit: &Hit, actions: &mut Vec<Action>) {
         let told = Told::of(hit);
+        let networks = self.networks();
         egui::ScrollArea::vertical().id_salt("preview scroll").auto_shrink(false).show(ui, |ui| {
             let width = ui.available_width();
             let height = if ui.available_height() > 420.0 { 220.0 } else { 120.0 };
@@ -414,7 +421,7 @@ impl App {
                 Some(texture) => fitted(ui, &texture, rect.shrink(6.0)),
                 None => {
                     let spot = Rect::from_center_size(rect.center(), vec2(72.0, 72.0));
-                    icon(ui, &mut self.art, &told, spot);
+                    icon(ui, &mut self.art, &told, spot, &networks);
                 }
             }
             ui.add(egui::Label::new(RichText::new(&told.name).size(15.0).strong()).wrap());
@@ -465,8 +472,7 @@ fn has(list: &str, extension: &str) -> bool {
 /// A picture of the file where there is one to be had quickly, else its icon.
 fn thumbnail(ui: &Ui, art: &mut Art, told: &Told, rect: Rect, networks: &[Vec<u8>]) {
     // A grid would read hundreds of files, which a network drive is spared.
-    let far = networks.iter().any(|root| is_inside(&told.hit.path, root));
-    if !far
+    if !far(told, networks)
         && !told.is_folder()
         && has(PICTURES, &told.extension)
         && let Some(path) = open::system_path(&told.hit.path)
@@ -475,7 +481,7 @@ fn thumbnail(ui: &Ui, art: &mut Art, told: &Told, rect: Rect, networks: &[Vec<u8
         fitted(ui, &texture, rect);
         return;
     }
-    icon(ui, art, told, rect);
+    icon(ui, art, told, rect, networks);
 }
 
 fn two_lines(ui: &Ui, rect: Rect, name: &str) {

@@ -313,7 +313,7 @@ impl Query {
     /// those, so that asking for everything stays quick on millions of files.
     pub fn top(&self, selection: &Selection, order: Order, limit: usize) -> Top {
         // What each folder holds, and the latest change in it.
-        let totals: Vec<Vec<(u64, i64)>> = selection.parts.iter().map(totals).collect();
+        let totals = totals(selection);
         let compare = |a: &Found, b: &Found| {
             let by_name = || {
                 let a = a.name.iter().map(u8::to_ascii_lowercase);
@@ -367,7 +367,7 @@ impl Query {
         Top { total, hits }
     }
 
-    fn walk<'a>(&self, selection: &Selection<'a>, mut take: impl FnMut(Found<'a>)) {
+    fn walk<'s>(&self, selection: &'s Selection, mut take: impl FnMut(Found<'s>)) {
         if self.problem.is_some() {
             return;
         }
@@ -389,7 +389,7 @@ impl Query {
             .collect();
         let under: Vec<_> = self.filter.under.iter().map(|u| key(u)).collect();
         for (at, part) in selection.parts.iter().enumerate() {
-            let index: &'a Index = part.index;
+            let index: &'s Index = part.index;
             // Worked out once for each folder, not for each file in it.
             let allowed: Vec<bool> = (0..index.dirs.len() as u32)
                 .map(|id| part.has_dir(id) && self.folder_allows(index, id, &under))
@@ -398,25 +398,27 @@ impl Query {
                 for (id, dir) in index.dirs.iter().enumerate() {
                     let id = id as u32;
                     // A folder scanned by itself has its name in the scan around it.
-                    let own = (id == part.base).then(|| part.own_name()).flatten();
-                    let name: &[u8] = if id == part.base {
-                        match own {
-                            // Borrowed from the part, so the index's own name is found.
-                            Some(_) => &index.dirs[id as usize].name,
+                    let name: &'s [u8] = if id == part.base {
+                        match part.own_name() {
+                            Some(own) => own,
                             None => continue,
                         }
                     } else {
                         &dir.name
                     };
-                    let shown = own.unwrap_or(name);
                     if !allowed[id as usize] {
                         continue;
                     }
                     // A folder is not inside itself.
-                    if !under.is_empty() && under.iter().any(|u| key(&index.dir_path(id)) == *u) {
-                        continue;
+                    // One chosen inside another chosen one is listed all the same.
+                    if !under.is_empty() {
+                        let path = key(&index.dir_path(id));
+                        let chosen = under.contains(&path);
+                        if chosen && !under.iter().any(|u| *u != path && is_inside(&path, u)) {
+                            continue;
+                        }
                     }
-                    if self.matches_either(shown, || index.dir_path(id), &mut buffer)
+                    if self.matches_either(name, || index.dir_path(id), &mut buffer)
                         && (!overlaps[at] || folders.insert(index.dir_path(id)))
                     {
                         take(Found {
@@ -565,21 +567,63 @@ impl Query {
     }
 }
 
-/// What each folder of a part holds and the latest change in it, by folder.
-fn totals(part: &Part) -> Vec<(u64, i64)> {
-    let index = part.index;
-    let mut totals = vec![(0u64, NO_DATE); index.dirs.len()];
-    for file in part.files() {
-        let total = &mut totals[index.files.dir[file] as usize];
-        total.0 = total.0.saturating_add(index.files.size[file]);
-        total.1 = total.1.max(index.files.modified[file]);
-    }
-    // Parents come before their children, so one pass backwards adds them up.
-    for id in (1..index.dirs.len()).rev() {
-        let (size, modified) = totals[id];
-        let parent = &mut totals[index.dirs[id].parent as usize];
-        parent.0 = parent.0.saturating_add(size);
-        parent.1 = parent.1.max(modified);
+/// What each folder holds and the latest change in it, by part and folder. A
+/// folder that was scanned again by itself counts in the folders around it.
+fn totals(selection: &Selection) -> Vec<Vec<(u64, i64)>> {
+    let add = |total: &mut (u64, i64), more: (u64, i64)| {
+        total.0 = total.0.saturating_add(more.0);
+        total.1 = total.1.max(more.1);
+    };
+    let parts = &selection.parts;
+    let mut totals: Vec<Vec<(u64, i64)>> = parts
+        .iter()
+        .map(|part| {
+            let index = part.index;
+            let mut totals = vec![(0u64, NO_DATE); index.dirs.len()];
+            for file in part.files() {
+                let more = (index.files.size[file], index.files.modified[file]);
+                add(&mut totals[index.files.dir[file] as usize], more);
+            }
+            // Parents come before their children, so one pass backwards adds them up.
+            for id in (1..index.dirs.len()).rev() {
+                let more = totals[id];
+                add(&mut totals[index.dirs[id].parent as usize], more);
+            }
+            totals
+        })
+        .collect();
+    // The deepest first, so that each has all of its own before it is passed up.
+    let paths: Vec<_> = parts.iter().map(|p| key(&p.index.dir_path(p.base))).collect();
+    let mut deepest: Vec<usize> = (0..parts.len()).collect();
+    deepest.sort_by_key(|&at| std::cmp::Reverse(paths[at].len()));
+    for at in deepest {
+        // The closest scan around this one.
+        let around = (0..parts.len())
+            .filter(|&other| paths[other].len() < paths[at].len())
+            .filter(|&other| is_inside(&paths[at], &paths[other]))
+            .max_by_key(|&other| paths[other].len());
+        let Some(around) = around else { continue };
+        let index = parts[around].index;
+        let mut path = paths[at].clone();
+        // Up to the nearest folder that the outer scan counts.
+        let found = loop {
+            if let Some(id) = index.find_dir(&path).filter(|&id| parts[around].has_dir(id)) {
+                break Some(id);
+            }
+            let Some(cut) = path.iter().rposition(|&b| b == b'/' || b == b'\\') else {
+                break None;
+            };
+            path.truncate(cut);
+        };
+        let Some(mut id) = found else { continue };
+        let more = totals[at][parts[at].base as usize];
+        loop {
+            add(&mut totals[around][id as usize], more);
+            if id == parts[around].base {
+                break;
+            }
+            id = index.dirs[id as usize].parent;
+        }
     }
     totals
 }
