@@ -548,7 +548,7 @@ impl App {
 
     fn header(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
             paint_mark(ui, rect);
             ui.label(RichText::new("drabscan").font(theme::display(24.0)));
             ui.add_space(12.0);
@@ -743,12 +743,12 @@ impl App {
             let beyond = Narrow { kinds: narrow.kinds, ..Narrow::default() };
             let words = if *narrow == beyond { "Advanced" } else { "Advanced •" };
             ui.toggle_value(&mut self.advanced, words);
-            if *narrow != Narrow::default() || !self.query.is_empty() {
-                if ui.button("Clear filters").clicked() {
-                    *narrow = Narrow::default();
-                    self.query.clear();
-                    changed = true;
-                }
+            if (*narrow != Narrow::default() || !self.query.is_empty())
+                && ui.button("Clear filters").clicked()
+            {
+                *narrow = Narrow::default();
+                self.query.clear();
+                changed = true;
             }
             if narrow.loose && ui.button("Not in a project folder  ×").clicked() {
                 narrow.loose = false;
@@ -1169,7 +1169,7 @@ fn places(ui: &mut Ui, data: Option<&Data>, chosen: &mut Vec<Vec<u8>>) -> bool {
     changed
 }
 
-fn shorten(name: &str, most: usize) -> String {
+pub(crate) fn shorten(name: &str, most: usize) -> String {
     let most = most.max(8);
     if name.chars().count() <= most {
         return name.into();

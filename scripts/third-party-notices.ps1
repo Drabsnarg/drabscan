@@ -43,5 +43,11 @@ foreach ($l in $libraries) {
     }
 }
 if (-not $apache) { throw 'no copy of the Apache licence was found' }
+
+# The window's own typefaces, each under the SIL Open Font License.
+foreach ($f in Get-ChildItem -LiteralPath 'window\assets\fonts' -Filter '*-OFL.txt' | Sort-Object Name) {
+    $text.Add(''); $text.Add('=' * 72); $text.Add("$($f.BaseName -replace '-OFL$','') font - OFL-1.1")
+    $text.Add((Get-Content -Raw -Encoding UTF8 -LiteralPath $f.FullName))
+}
 $text.Add(''); $text.Add('=' * 72); $text.Add('Apache License 2.0, for the libraries above that publish no licence file'); $text.Add($apache)
 Set-Content -LiteralPath $OutFile -Value $text -Encoding UTF8

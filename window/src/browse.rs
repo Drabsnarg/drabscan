@@ -1,7 +1,7 @@
 //! The list of files itself: as details, tiles or icons, and the preview of
 //! the one that is chosen.
 
-use crate::app::{Action, App, Pick, menu};
+use crate::app::{Action, App, Pick, menu, shorten};
 use crate::art::{Art, Want};
 use crate::saved::{DENSITIES, Density, SHAPES, Shape};
 use crate::theme::{self, CARD, CREAM, DIM, LAMP, LINE, LIVE, MURK, SEA};
@@ -315,7 +315,9 @@ impl App {
                     icon(ui, art, &told, spot);
                     let words = name.with_min_x(spot.right() + 8.0);
                     line(ui, words, &told.name, body.clone(), CREAM, false);
-                    line(ui, folder, &told.folder, FontId::proportional(12.0), DIM, false);
+                    let fits = (folder.width() / 6.4) as usize;
+                    let place = shorten(&told.folder, fits);
+                    line(ui, folder, &place, FontId::proportional(12.0), DIM, false);
                     line(ui, bytes, &told.bytes(), small.clone(), SEA, true);
                     let when = when::file(told.hit.modified);
                     line(ui, modified, &when, small.clone(), DIM, false);

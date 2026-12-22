@@ -274,13 +274,12 @@ mod windows {
                 installed,
                 how,
                 // Registered as a file, sometimes quoted, sometimes with `,0` after it.
-                icon: expand(
-                    text("DisplayIcon")
-                        .rsplit_once(',')
-                        .map_or(text("DisplayIcon").as_str(), |(path, at)| {
-                            if at.trim().parse::<i32>().is_ok() { path } else { "" }
-                        }),
-                )
+                icon: expand(text("DisplayIcon").rsplit_once(',').map_or(
+                    text("DisplayIcon").as_str(),
+                    |(path, at)| {
+                        if at.trim().parse::<i32>().is_ok() { path } else { "" }
+                    },
+                ))
                 .trim()
                 .trim_matches('"')
                 .to_string(),

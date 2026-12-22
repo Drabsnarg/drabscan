@@ -107,6 +107,13 @@ fn ticked_apps_are_uninstalled_only_after_a_yes_and_each_result_is_said() {
     window.get_by_label("Keeper");
     let log = std::fs::read_to_string(data.join("uninstall.log")).unwrap();
     assert!(log.contains("Paint Demo: uninstalled") && !log.contains("Keeper"), "{log}");
+
+    // The history is still there after the results are dismissed.
+    click(&mut window, "Dismiss");
+    click(&mut window, "History (3)");
+    window.get_by_label("Paint Demo");
+    window.get_by_label("still installed");
+    window.get_by_label("uninstalled");
 }
 
 /// The real Windows reader and runner, pointed at made-up registry entries.

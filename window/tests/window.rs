@@ -177,6 +177,36 @@ fn picture() {
             settle(&mut window);
             println!("searched in {:?}, {} found", start.elapsed(), window.state().found());
         }
+        shape @ ("details" | "tiles" | "icons" | "narrow") => {
+            window.state_mut().set_view(if shape == "narrow" { View::Split } else { View::Files });
+            window.state_mut().show(Tab::Find);
+            window.run_steps(2);
+            let button = match shape {
+                "tiles" => "Tiles",
+                "icons" => "Icons",
+                _ => "Details",
+            };
+            window.get_by_label(button).click();
+            window.run_steps(2);
+            settle(&mut window);
+            if let Some(name) = std::env::var_os("DRABSCAN_SHOT_PICK") {
+                let name = name.to_string_lossy().into_owned();
+                window.get_all_by_label_contains(&name).next().unwrap().click();
+                window.run_steps(2);
+            }
+        }
+        "advanced" => {
+            window.state_mut().set_view(View::Files);
+            window.state_mut().show(Tab::Find);
+            window.run_steps(2);
+            window.get_by_label("Advanced").click();
+        }
+        "archive" => window.state_mut().show(Tab::Archive),
+        "scanning" => {
+            let folder = std::env::var_os("DRABSCAN_SHOT_SCAN").expect("set DRABSCAN_SHOT_SCAN");
+            window.state_mut().scan(vec![folder.into()], false);
+            window.run_steps(1);
+        }
         "menu" => {
             window.state_mut().show(Tab::Project);
             window.run_steps(2);
@@ -185,6 +215,13 @@ fn picture() {
         _ => {}
     }
     window.run_steps(4);
+    // Icons and thumbnails arrive on their own time.
+    for _ in 0..150 {
+        std::thread::sleep(Duration::from_millis(10));
+        {
+            window.step();
+        }
+    }
     window.render().unwrap().save(out).unwrap();
 }
 
