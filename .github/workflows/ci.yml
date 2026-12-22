@@ -5,6 +5,13 @@ on:
 permissions:
   contents: read
 jobs:
+  # On its own, so that a new lint in a new Rust version cannot hide the tests.
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
   unix:
     strategy:
       fail-fast: false
@@ -13,8 +20,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
       - if: runner.os == 'Linux'
         name: Network drives stay untouched until picked

@@ -364,3 +364,79 @@ fn every_breakdown_adds_up_to_the_full_size() {
         assert!(rows.iter().any(|r| r.name.starts_with("Other")), "{rows:?}");
     }
 }
+
+/// A list of drives that changes after it was asked for `after` times.
+fn changes_after(after: usize, to: Volumes) -> impl Fn() -> std::io::Result<Option<Volumes>> {
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    move || {
+        let now = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok((now == after).then(|| to.clone()))
+    }
+}
+
+fn network(path: PathBuf) -> Drive {
+    Drive { path, kind: Kind::Network, source: "//nas.example/media".into() }
+}
+
+#[test]
+fn a_share_connected_during_a_scan_is_left_alone() {
+    let f = Folder::new();
+    f.write("nas/deep/secret.mov", &[1; 900]);
+    let local = Drive { path: f.root.clone(), kind: Kind::Local, source: String::new() };
+    let before = Volumes { drives: vec![local.clone()] };
+    let after = Volumes { drives: vec![local, network(f.root.join("nas"))] };
+    // Whenever it is connected, the outcome has to be the same: before, during
+    // and after its folder is listed, and before its file is opened.
+    for moment in 1..6 {
+        let changes = changes_after(moment, after.clone());
+        let options =
+            Options { changes: Some(&changes), readers: 1, ..Options::new(&f.root, &before) };
+        let (index, _) = scan::run(options).unwrap();
+        let named = index.skipped.iter().any(|s| s.reason == SkipReason::Network);
+        assert!(named || index.interrupted, "moment {moment}: {index:?}");
+        assert!(index.codecs.is_empty() && !index.files.codec.contains(&codec::UNKNOWN));
+    }
+}
+
+#[test]
+fn a_share_that_disconnects_during_its_scan_is_an_error() {
+    let f = Folder::new();
+    f.write("a/b.txt", &[1; 9]);
+    let before = Volumes { drives: vec![network(f.root.clone())] };
+    let changes = changes_after(2, Volumes::default());
+    let options = Options { changes: Some(&changes), ..Options::new(&f.root, &before) };
+    assert!(scan::run(options).is_err());
+}
+
+#[test]
+fn a_share_connected_over_a_picked_local_folder_was_not_picked() {
+    let f = Folder::new();
+    f.write("a.txt", &[1; 9]);
+    let changes = changes_after(0, Volumes { drives: vec![network(f.root.clone())] });
+    let volumes = Volumes::default();
+    let options = Options { changes: Some(&changes), ..Options::new(&f.root, &volumes) };
+    assert!(scan::run(options).is_err());
+}
+
+/// Windows normally drops a dot or space at the end of a name, so these folders
+/// can be listed but not opened in the usual way. Macs and Linux make them.
+#[cfg(windows)]
+#[test]
+fn names_that_windows_itself_struggles_with_are_counted() {
+    let f = Folder::new();
+    let exact = PathBuf::from(format!(r"\\?\{}", f.root.display()));
+    for name in ["trail.", "space ", "aux"] {
+        fs::create_dir(exact.join(name)).unwrap();
+        fs::write(exact.join(name).join("clip.mov."), [1; 50]).unwrap();
+        fs::write(exact.join(name).join("a.mov"), [1; 7]).unwrap();
+    }
+    let index = plain(&f.root);
+    let unread = &index.unread;
+    let (files, size) = (index.files.len(), index.total_size());
+    for name in ["trail.", "space ", "aux"] {
+        fs::remove_dir_all(exact.join(name)).unwrap();
+    }
+    assert_eq!((files, size), (6, 171), "{unread:?}");
+    assert!(unread.is_empty(), "{unread:?}");
+    assert!(!index.file_path(0).starts_with(br"\\?\"), "paths are stored the way people type them");
+}

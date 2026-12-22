@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 8] = b"DRABSCAN";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const HEADER: usize = 16;
 
 /// Stands in for a date the system could not give.
@@ -95,6 +95,8 @@ pub struct Index {
     pub typed: Vec<u8>,
     /// Seconds since 1970.
     pub scanned_at: i64,
+    /// On a network drive when it was scanned.
+    pub network: bool,
     /// Saved partway through reading codecs.
     pub interrupted: bool,
     /// Links that were seen and not followed.
@@ -124,6 +126,7 @@ impl Builder {
                 typed: root.clone(),
                 root,
                 scanned_at,
+                network: false,
                 interrupted: false,
                 links: 0,
                 // Folder 0 is the root. It is its own parent and has no name.
@@ -175,7 +178,7 @@ impl Index {
     }
 
     pub fn total_size(&self) -> u64 {
-        self.files.size.iter().sum()
+        self.files.size.iter().fold(0, |sum, &size| sum.saturating_add(size))
     }
 
     pub fn separator(&self) -> u8 {
@@ -292,10 +295,17 @@ impl Index {
             return Err(damaged());
         }
         let version = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
-        if version > VERSION && version < 1000 {
+        // Numbers beyond this are damage and not a version anyone released.
+        if (VERSION + 1..1000).contains(&version) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the saved index was made by a newer drabscan",
+            ));
+        }
+        if (1..VERSION).contains(&version) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "the saved index was made by a newer drabscan",
+                "the saved index was made by an older drabscan",
             ));
         }
         let mut hash = crc32fast::Hasher::new();
@@ -314,6 +324,7 @@ impl Index {
         put(&mut out, &self.root);
         put(&mut out, &self.typed);
         out.extend(self.scanned_at.to_le_bytes());
+        out.push(self.network as u8);
         out.push(self.interrupted as u8);
         out.extend(self.links.to_le_bytes());
 
@@ -354,6 +365,7 @@ impl Index {
         let root = r.bytes()?.to_vec();
         let typed = r.bytes()?.to_vec();
         let scanned_at = i64::from_le_bytes(r.array()?);
+        let network = r.array::<1>()?[0] != 0;
         let interrupted = r.array::<1>()?[0] != 0;
         let links = u64::from_le_bytes(r.array()?);
         let codecs = (0..r.count(8)?).map(|_| r.string()).collect::<Option<Vec<_>>>()?;
@@ -411,6 +423,7 @@ impl Index {
             root,
             typed,
             scanned_at,
+            network,
             interrupted,
             links,
             dirs,
@@ -467,7 +480,7 @@ impl<'a> Reader<'a> {
 }
 
 /// `path_key` for a path that is stored as bytes.
-fn key(path: &[u8]) -> Vec<u8> {
+pub(crate) fn key(path: &[u8]) -> Vec<u8> {
     if cfg!(windows) {
         path_key(Path::new(&*String::from_utf8_lossy(path)))
     } else {
@@ -509,6 +522,28 @@ impl Store {
     pub fn save(&self, index: &Index) -> io::Result<()> {
         fs::create_dir_all(&self.folder)?;
         index.save(&self.file_for(&index.root))
+    }
+
+    /// Removes half-written files that a killed scan left behind. A save takes
+    /// seconds, so one that is an hour old belongs to nobody any more.
+    pub fn remove_leftovers(&self) {
+        let is_leftover = |path: &Path| {
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let name = path.file_stem().and_then(|n| n.to_str()).unwrap_or("");
+            ext.strip_prefix("tmp")
+                .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+                && name.len() == 16
+                && name.bytes().all(|b| b.is_ascii_hexdigit())
+        };
+        for entry in fs::read_dir(&self.folder).into_iter().flatten().flatten() {
+            let old = entry
+                .metadata()
+                .and_then(|d| d.modified())
+                .is_ok_and(|t| t.elapsed().is_ok_and(|age| age.as_secs() > 3600));
+            if old && is_leftover(&entry.path()) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
     }
 
     /// Every index that can be read, and a message for each that cannot.

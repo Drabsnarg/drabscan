@@ -41,7 +41,10 @@ impl Query {
             let index = part.index;
             for (id, dir) in index.dirs.iter().enumerate() {
                 let id = id as u32;
-                if id != part.base && part.has_dir(id) && self.matches(&dir.name, &mut buffer) {
+                // A folder scanned by itself has its name in the scan around it.
+                let name = if id == part.base { part.own_name() } else { Some(&*dir.name) };
+                let Some(name) = name.filter(|_| part.has_dir(id)) else { continue };
+                if self.matches(name, &mut buffer) {
                     hits.push(Hit { path: index.dir_path(id), size: None, modified: NO_DATE });
                 }
             }

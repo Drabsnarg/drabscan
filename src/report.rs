@@ -1,7 +1,8 @@
 //! Adds up space by codec, project and age, and answers the archive question.
 
-use crate::index::{Index, NO_DATE, SkipReason, codec};
+use crate::index::{Index, NO_DATE, SkipReason, codec, key};
 use crate::text::printable;
+use crate::volumes::is_inside;
 use std::collections::HashMap;
 
 const DAY: i64 = 86_400;
@@ -17,21 +18,23 @@ pub struct Row {
     pub newest: Option<i64>,
     /// Part of it could not be read, or was skipped, so the real size may be larger.
     pub incomplete: bool,
+    /// Holds what fits no other row.
+    pub other: bool,
 }
 
 impl Row {
     fn new(name: impl Into<String>) -> Row {
-        Row { name: name.into(), size: 0, files: 0, newest: None, incomplete: false }
+        Row { name: name.into(), size: 0, files: 0, newest: None, incomplete: false, other: false }
+    }
+
+    fn other(name: impl Into<String>) -> Row {
+        Row { other: true, ..Row::new(name) }
     }
 
     fn add(&mut self, index: &Index, file: usize) {
-        self.size += index.files.size[file];
+        self.size = self.size.saturating_add(index.files.size[file]);
         self.files += 1;
         self.newest = self.newest.max(date(index.files.modified[file]));
-    }
-
-    pub fn is_other(&self) -> bool {
-        self.name.starts_with("Other")
     }
 }
 
@@ -42,29 +45,39 @@ fn date(modified: i64) -> Option<i64> {
 
 /// The scans, or the part of one, that a question is about.
 pub struct Selection<'a> {
+    /// The folders asked about. Projects are counted from these.
+    pub views: Vec<Vec<u8>>,
     pub parts: Vec<Part<'a>>,
 }
 
 pub struct Part<'a> {
     pub index: &'a Index,
     pub base: u32,
-    /// How far each folder is below `base`, or `OUTSIDE`.
+    view: usize,
+    /// The folder names between the view and `base`. Not empty when a folder
+    /// was scanned again by itself after the scan around it.
+    lead: Vec<Vec<u8>>,
+    /// How far each folder is below the view, or `OUTSIDE`.
     depth: Vec<u32>,
 }
 
 const OUTSIDE: u32 = u32::MAX;
 
 impl<'a> Part<'a> {
-    fn new(index: &'a Index, base: u32) -> Part<'a> {
+    /// `replaced` are the folders that a newer scan covers.
+    fn new(index: &'a Index, base: u32, view: usize, lead: Vec<Vec<u8>>, replaced: &[u32]) -> Self {
         let mut depth = vec![OUTSIDE; index.dirs.len()];
-        depth[base as usize] = 0;
         // Parents come before their children, so one pass is enough.
-        for (id, dir) in index.dirs.iter().enumerate().skip(base as usize + 1) {
-            if depth[dir.parent as usize] != OUTSIDE {
-                depth[id] = depth[dir.parent as usize] + 1;
-            }
+        for (id, dir) in index.dirs.iter().enumerate().skip(base as usize) {
+            depth[id] = if replaced.contains(&(id as u32)) {
+                OUTSIDE
+            } else if id == base as usize {
+                lead.len() as u32
+            } else {
+                depth[dir.parent as usize].saturating_add(1)
+            };
         }
-        Part { index, base, depth }
+        Part { index, base, view, lead, depth }
     }
 
     pub fn has_dir(&self, dir: u32) -> bool {
@@ -74,44 +87,140 @@ impl<'a> Part<'a> {
     pub fn files(&self) -> impl Iterator<Item = usize> {
         (0..self.index.files.len()).filter(|&f| self.has_dir(self.index.files.dir[f]))
     }
+
+    /// The name of `base`, when the view goes further up.
+    pub fn own_name(&self) -> Option<&[u8]> {
+        self.lead.last().map(|name| &**name)
+    }
+
+    /// The path of `dir` below the view, cut to `depth` names.
+    fn path(&self, dir: u32, depth: usize) -> Vec<u8> {
+        let below = self.index.path_below(self.base, dir);
+        let below = (!below.is_empty()).then_some(&*below);
+        let names = self.lead.iter().map(|name| &**name).chain(below);
+        // Only ever cuts inside `lead`: deeper folders are asked for by themselves.
+        names.take(depth).collect::<Vec<_>>().join(&self.index.separator())
+    }
 }
 
 impl<'a> Selection<'a> {
     pub fn whole(index: &'a Index) -> Selection<'a> {
-        Selection { parts: vec![Part::new(index, 0)] }
+        Selection::all(std::slice::from_ref(index))
     }
 
     /// One folder of a scan, with everything in it.
     pub fn inside(index: &'a Index, path: &[u8]) -> Option<Selection<'a>> {
-        Some(Selection { parts: vec![Part::new(index, index.find_dir(path)?)] })
+        Selection::at(std::slice::from_ref(index), path)
     }
 
-    /// Several scans together. One that is already part of another is left out,
-    /// or its files would count twice.
+    /// Several scans together, each file counted once. Where they overlap, the
+    /// newest scan of a folder is the one that counts.
     pub fn all(indexes: &'a [Index]) -> Selection<'a> {
-        let covered = |at: usize| {
-            indexes.iter().enumerate().any(|(other, i)| other != at && i.covers(&indexes[at].root))
-        };
-        let parts = (0..indexes.len()).filter(|&at| !covered(at));
-        Selection { parts: parts.map(|at| Part::new(&indexes[at], 0)).collect() }
+        let current = current(indexes);
+        let mut selection = Selection { views: Vec::new(), parts: Vec::new() };
+        for index in &current {
+            let nested = current.iter().any(|i| !std::ptr::eq(*i, *index) && i.covers(&index.root));
+            if !nested {
+                selection.add_view(index, 0, index.root.clone(), &current);
+            }
+        }
+        selection
+    }
+
+    /// One folder, taken from the scans that hold it.
+    pub fn at(indexes: &'a [Index], path: &[u8]) -> Option<Selection<'a>> {
+        let current = current(indexes);
+        let holding = current.iter().filter_map(|index| {
+            let base = index.find_dir(path)?;
+            let mut up = base;
+            let replaced = replaced(index, &current);
+            while up != 0 && !replaced.contains(&up) {
+                up = index.dirs[up as usize].parent;
+            }
+            (up == 0).then_some((*index, base))
+        });
+        let (index, base) = holding.max_by_key(|(index, _)| index.scanned_at)?;
+        let mut selection = Selection { views: Vec::new(), parts: Vec::new() };
+        selection.add_view(index, base, index.dir_path(base), &current);
+        Some(selection)
+    }
+
+    /// Adds a folder of `index`, and the newer scans of folders inside it.
+    fn add_view(&mut self, index: &'a Index, base: u32, path: Vec<u8>, current: &[&'a Index]) {
+        let view = self.views.len();
+        self.parts.push(Part::new(index, base, view, Vec::new(), &replaced(index, current)));
+        for inner in current {
+            if !std::ptr::eq(*inner, index)
+                && index.covers(&inner.root)
+                && let Some(lead) = names_between(index, base, inner)
+            {
+                self.parts.push(Part::new(inner, 0, view, lead, &replaced(inner, current)));
+            }
+        }
+        self.views.push(path);
     }
 
     /// Size and number of files.
     pub fn total(&self) -> (u64, u64) {
-        self.parts
-            .iter()
-            .flat_map(|p| p.files().map(|f| p.index.files.size[f]))
-            .fold((0, 0), |(size, files), s| (size + s, files + 1))
+        let sizes = self.parts.iter().flat_map(|p| p.files().map(|f| p.index.files.size[f]));
+        sizes.fold((0, 0), |(size, files), s| (s.saturating_add(size), files + 1))
     }
+}
+
+/// The scans that still say something: a scan is dropped once a newer one
+/// covers all of it.
+fn current(indexes: &[Index]) -> Vec<&Index> {
+    let mut kept = Vec::new();
+    for (at, index) in indexes.iter().enumerate() {
+        let outdated = indexes.iter().enumerate().any(|(other, by)| {
+            let newer = by.scanned_at > index.scanned_at;
+            // The same folder under two names, scanned in the same second.
+            let twin = by.scanned_at == index.scanned_at && other < at && index.covers(&by.root);
+            other != at && by.covers(&index.root) && (newer || twin)
+        });
+        if !outdated {
+            kept.push(index);
+        }
+    }
+    kept
+}
+
+/// The folders of `index` that another current scan has newer facts about.
+fn replaced(index: &Index, current: &[&Index]) -> Vec<u32> {
+    let others = current.iter().filter(|i| !std::ptr::eq(**i, index) && index.covers(&i.root));
+    others.filter_map(|i| index.find_dir(&i.root)).collect()
+}
+
+/// The names on the way from folder `base` of `outer` down to the root of
+/// `inner`, or `None` if that is not below it.
+fn names_between(outer: &Index, base: u32, inner: &Index) -> Option<Vec<Vec<u8>>> {
+    let below = outer.path_below(0, base);
+    let is_separator = |b: &u8| *b == b'/' || (cfg!(windows) && *b == b'\\');
+    let names = |path: &[u8]| -> Vec<Vec<u8>> {
+        path.split(is_separator).filter(|n| !n.is_empty()).map(<[u8]>::to_vec).collect()
+    };
+    [&outer.root, &outer.typed].into_iter().find_map(|root| {
+        let mut from = root.clone();
+        if !below.is_empty() {
+            from.push(outer.separator());
+            from.extend_from_slice(&below);
+        }
+        let (from, to) = (key(&from), key(&inner.root));
+        if !is_inside(&to, &from) || to == from {
+            return None;
+        }
+        let mut all = names(&inner.root);
+        Some(all.split_off(all.len() - names(&to[from.len()..]).len()))
+    })
 }
 
 /// Largest first, with the "Other" rows at the end.
 fn sort(rows: &mut [Row]) {
-    rows.sort_by(|a, b| (a.is_other(), b.size, &a.name).cmp(&(b.is_other(), a.size, &b.name)));
+    rows.sort_by(|a, b| (a.other, b.size, &a.name).cmp(&(b.other, a.size, &b.name)));
 }
 
 pub fn by_codec(selection: &Selection) -> Vec<Row> {
-    let mut rows = vec![Row::new(codec::FIXED[codec::NOT_MEDIA as usize])];
+    let mut rows = vec![Row::other(codec::FIXED[codec::NOT_MEDIA as usize])];
     let mut places = HashMap::from([(rows[0].name.clone(), 0)]);
     for part in &selection.parts {
         let index = part.index;
@@ -121,7 +230,8 @@ pub fn by_codec(selection: &Selection) -> Vec<Row> {
             let row = *row_of[number as usize].get_or_insert_with(|| {
                 let name = index.codec_name(number);
                 *places.entry(name.to_string()).or_insert_with(|| {
-                    rows.push(Row::new(name));
+                    let other = number < codec::FIRST_NAMED;
+                    rows.push(Row { other, ..Row::new(name) });
                     rows.len() - 1
                 })
             });
@@ -135,31 +245,36 @@ pub fn by_codec(selection: &Selection) -> Vec<Row> {
 /// Space per project, where a project is a folder `depth` levels down.
 pub fn by_project(selection: &Selection, depth: u32) -> Vec<Row> {
     let depth = depth.max(1);
-    let mut rows = vec![Row::new("Other: not in a project folder")];
+    let mut rows = vec![Row::other("Other: not in a project folder")];
+    // One project can be spread over a scan and a newer scan of a folder in it.
+    let mut places = HashMap::new();
     for part in &selection.parts {
         let index = part.index;
-        let name = |dir: u32| {
-            let path = match selection.parts.len() {
-                1 => index.path_below(part.base, dir),
-                _ => index.dir_path(dir),
-            };
-            printable(&path)
+        let mut row_for = |dir: u32| {
+            let mut path = part.path(dir, depth as usize);
+            if selection.views.len() > 1 {
+                let view = &selection.views[part.view];
+                // A drive's own path, such as `/` or `D:\\`, already ends in one.
+                let view = view.strip_suffix(&[index.separator()]).unwrap_or(view);
+                path = [view, &path].join(&index.separator());
+            }
+            let is_project = part.depth[dir as usize] >= depth;
+            *places.entry((is_project, key(&path))).or_insert_with(|| {
+                let name = printable(&path);
+                rows.push(if is_project {
+                    Row::new(name)
+                } else {
+                    Row::other(format!("Other: loose files in {name}"))
+                });
+                rows.len() - 1
+            })
         };
         let mut row_of = vec![0; index.dirs.len()];
         for (id, dir) in index.dirs.iter().enumerate() {
             row_of[id] = match part.depth[id] {
                 OUTSIDE | 0 => 0,
-                below if below > depth => row_of[dir.parent as usize],
-                below => {
-                    let name = name(id as u32);
-                    let is_project = below == depth;
-                    rows.push(Row::new(if is_project {
-                        name
-                    } else {
-                        format!("Other: loose files in {name}")
-                    }));
-                    rows.len() - 1
-                }
+                below if below > depth && id as u32 != part.base => row_of[dir.parent as usize],
+                _ => row_for(id as u32),
             };
         }
         for file in part.files() {
@@ -175,7 +290,7 @@ pub fn by_project(selection: &Selection, depth: u32) -> Vec<Row> {
     let mut at = 0;
     rows.retain(|r| {
         at += 1;
-        at == 1 || r.files > 0 || (r.incomplete && !r.is_other())
+        at == 1 || r.files > 0 || (r.incomplete && !r.other)
     });
     sort(&mut rows);
     rows
@@ -193,7 +308,7 @@ pub fn by_age(selection: &Selection, now: i64) -> Vec<Row> {
         ("Over 5 years", i64::MAX),
     ];
     let mut rows: Vec<_> = limits.iter().map(|(name, _)| Row::new(*name)).collect();
-    rows.push(Row::new("Other: no usable date"));
+    rows.push(Row::other("Other: no usable date"));
     for part in &selection.parts {
         for file in part.files() {
             let days = date(part.index.files.modified[file]).map(|d| (now - d).div_euclid(DAY));
@@ -225,15 +340,13 @@ pub fn archive(
 ) -> Archive {
     let mut idle = by_project(selection, depth);
     idle.retain(|r| {
-        !r.is_other()
-            && r.size > 0
-            && r.newest.is_some_and(|d| now - d >= idle_days.saturating_mul(DAY))
+        !r.other && r.size > 0 && r.newest.is_some_and(|d| now - d >= idle_days.saturating_mul(DAY))
     });
     idle.sort_by(|a, b| (a.newest, b.size, &a.name).cmp(&(b.newest, a.size, &b.name)));
     let mut size = 0;
     let mut count = 0;
     while size < target && count < idle.len() {
-        size += idle[count].size;
+        size = idle[count].size.saturating_add(size);
         count += 1;
     }
     idle.truncate(count);

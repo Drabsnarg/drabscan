@@ -6,10 +6,11 @@ use drabscan::report::{self, Row, Selection};
 use drabscan::scan::{self, Options, Progress};
 use drabscan::search::Query;
 use drabscan::text::{self, age, count, number, printable, size};
-use drabscan::volumes::{Kind, Volumes, resolve};
+use drabscan::volumes::{Kind, Volumes, Watcher, resolve};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Mutex;
 
 /// Shows what is using your disk space, by codec, project and age.
 ///
@@ -41,6 +42,9 @@ enum Command {
         /// How many folders or files to read at once
         #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u16).range(1..=64))]
         readers: u16,
+        /// Accept the result even if a folder that had files is now empty
+        #[arg(long)]
+        replace: bool,
     },
     /// Show space by codec, project and age
     Report {
@@ -143,8 +147,8 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<(), Failure> {
     };
     match cli.command {
         Command::Drives => drives(&store, &volumes, out),
-        Command::Scan { path: Some(path), recheck, readers } => {
-            run_scan(&store, &volumes, &path, recheck, readers as usize, out)
+        Command::Scan { path: Some(path), recheck, readers, replace } => {
+            run_scan(&store, &path, recheck, readers as usize, replace, out)
         }
         Command::Scan { path: None, .. } => {
             let mut list = Vec::new();
@@ -157,13 +161,13 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<(), Failure> {
         }
         Command::Report { path, by, depth, limit } => {
             let indexes = load(&store)?;
-            let chosen = select(&indexes, path.as_deref())?;
+            let chosen = select(&indexes, &volumes, path.as_deref())?;
             print_report(&chosen, by, depth, limit, out)?;
             print_gaps(&chosen, &volumes, path.is_some(), out)
         }
         Command::Archive { free, path, idle, depth } => {
             let indexes = load(&store)?;
-            let chosen = select(&indexes, path.as_deref())?;
+            let chosen = select(&indexes, &volumes, path.as_deref())?;
             print_archive(&chosen, free, idle, depth, out)?;
             print_gaps(&chosen, &volumes, path.is_some(), out)
         }
@@ -173,13 +177,13 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<(), Failure> {
                 return Err(Failure::Usage("Give at least one word to look for.".into()));
             }
             let indexes = load(&store)?;
-            let chosen = select(&indexes, path.as_deref())?;
+            let chosen = select(&indexes, &volumes, path.as_deref())?;
             print_hits(&chosen, &query, limit, out)?;
             print_gaps(&chosen, &volumes, path.is_some(), out)
         }
         Command::Unread { path } => {
             let indexes = load(&store)?;
-            print_unread(&select(&indexes, path.as_deref())?, out)
+            print_unread(&select(&indexes, &volumes, path.as_deref())?, out)
         }
     }
 }
@@ -228,13 +232,19 @@ fn stored_path(path: &[u8]) -> PathBuf {
 
 fn run_scan(
     store: &Store,
-    volumes: &Volumes,
     typed: &Path,
     recheck: bool,
     readers: usize,
+    replace: bool,
     out: &mut impl Write,
 ) -> Result<(), Failure> {
     let shown = printable(typed.as_os_str().as_encoded_bytes());
+    // Watching starts before the list is read, so no change can fall in between.
+    let watched = Watcher::new().and_then(|watcher| Ok((watcher, Volumes::current()?)));
+    let (watcher, volumes) = match watched {
+        Ok((watcher, volumes)) => (Mutex::new(watcher), &volumes.clone()),
+        Err(e) => return fail(format!("The system did not say which drives it has: {e}")),
+    };
     let root = match resolve(typed) {
         Ok(root) => root,
         Err(e) => return fail(format!("Cannot open {shown}: {e}")),
@@ -248,11 +258,24 @@ fn run_scan(
     let old = match Index::load(&saved) {
         Ok(index) => Some(index),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+            return fail(format!(
+                "Cannot scan {shown}: {e}. Use that version, or --data for a separate place."
+            ));
+        }
         Err(e) => {
             writeln!(out, "Starting over: {e}.")?;
             None
         }
     };
+    // The folder a share is mounted on stays when the share goes, and looks empty.
+    let advice = "The previous scan is kept. If this is right, scan again with --replace";
+    if !replace && old.as_ref().is_some_and(|i| i.network) && !volumes.is_network(&root) {
+        return fail(format!(
+            "{shown} was a network drive before and is not connected now. {advice}."
+        ));
+    }
+    store.remove_leftovers();
     let typed = std::path::absolute(typed).unwrap_or(root.clone());
 
     let show_progress = io::stderr().is_terminal();
@@ -271,6 +294,7 @@ fn run_scan(
     let mut checkpoint = |index: &Index| drop(store.save(index));
     let result = scan::run(Options {
         typed: &typed,
+        changes: Some(&|| watcher.lock().unwrap().changed()),
         old: old.as_ref(),
         recheck,
         readers,
@@ -288,6 +312,9 @@ fn run_scan(
             return fail(format!("Cannot scan {shown}: {e}.{kept}"));
         }
     };
+    if !replace && index.files.is_empty() && old.is_some_and(|i| !i.files.is_empty()) {
+        return fail(format!("{shown} had files before and is empty now. {advice}."));
+    }
     if let Err(e) = store.save(&index) {
         return fail(format!(
             "The scan worked but could not be saved in {}: {e}",
@@ -329,17 +356,18 @@ fn load(store: &Store) -> Result<Vec<Index>, Failure> {
     Ok(indexes)
 }
 
-fn select<'a>(indexes: &'a [Index], path: Option<&Path>) -> Result<Selection<'a>, Failure> {
+fn select<'a>(
+    indexes: &'a [Index],
+    volumes: &Volumes,
+    path: Option<&Path>,
+) -> Result<Selection<'a>, Failure> {
     let Some(path) = path else { return Ok(Selection::all(indexes)) };
-    let newest_with = |path: &Path| {
-        let bytes = path.as_os_str().as_encoded_bytes();
-        let matching = indexes.iter().filter(|i| i.find_dir(bytes).is_some());
-        let index = matching.max_by_key(|i| i.scanned_at)?;
-        Selection::inside(index, bytes)
-    };
-    // By name first: asking the system would wake up a sleeping network drive.
-    let by_name = std::path::absolute(path).ok().and_then(|p| newest_with(&p));
-    let found = by_name.or_else(|| newest_with(&resolve(path).ok()?));
+    let at = |path: &Path| Selection::at(indexes, path.as_os_str().as_encoded_bytes());
+    let full = std::path::absolute(path).unwrap_or(path.into());
+    // By name first, and on a network drive only by name: resolving the path
+    // would contact the server.
+    let found = at(&full)
+        .or_else(|| if volumes.is_network(&full) { None } else { at(&resolve(path).ok()?) });
     match found {
         Some(selection) => Ok(selection),
         None => {
@@ -383,10 +411,11 @@ fn print_report(
 fn sum(rows: &[Row]) -> Row {
     Row {
         name: format!("{} more rows (show them with --limit 0)", number(rows.len() as u64)),
-        size: rows.iter().map(|r| r.size).sum(),
+        size: rows.iter().fold(0, |sum, r| r.size.saturating_add(sum)),
         files: rows.iter().map(|r| r.files).sum(),
         newest: rows.iter().filter_map(|r| r.newest).max(),
         incomplete: rows.iter().any(|r| r.incomplete),
+        other: rows.iter().all(|r| r.other),
     }
 }
 
@@ -401,12 +430,12 @@ fn table(
     out: &mut impl Write,
 ) -> io::Result<()> {
     // The "Other" rows come last. The first stays visible however long the list is.
-    let named = rows.iter().take_while(|r| !r.is_other()).count();
+    let named = rows.iter().take_while(|r| !r.other).count();
     if limit > 0 && named > limit {
         let rest: Vec<_> = rows.drain(limit..named).collect();
         rows.insert(limit, sum(&rest));
     }
-    let others = rows.iter().take_while(|r| !r.is_other()).count();
+    let others = rows.iter().take_while(|r| !r.other).count();
     if limit > 0 && rows.len() - others > limit {
         let rest = rows.split_off(others + limit);
         rows.push(sum(&rest));
@@ -535,10 +564,7 @@ fn print_gaps(
         unread += part.index.unread.iter().filter(|u| part.has_dir(u.dir)).count();
         if part.index.interrupted {
             let root = printable(&part.index.root);
-            writeln!(
-                out,
-                "\nThe scan of {root} was stopped early. Scan it again to finish reading codecs."
-            )?;
+            writeln!(out, "\nThe scan of {root} was stopped early. Scan it again to finish.")?;
         }
     }
     // Asked about everything, so drives elsewhere on this computer matter too.
@@ -570,7 +596,7 @@ fn print_gaps(
         let folders = count(unread as u64, "folder");
         writeln!(
             out,
-            "\n{folders} could not be read, so the real total is larger. List them with: drabscan unread"
+            "\n{folders} could not be read, so the real total may be larger. List them with: drabscan unread"
         )?;
     }
     Ok(())

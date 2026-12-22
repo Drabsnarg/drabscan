@@ -33,10 +33,13 @@ mkdir -p /run/sshd
   -o PermitRootLogin=yes -o UsePAM=no 2>"$work/sshd.log" &
 sshd_pid=$!
 for _ in $(seq 50); do (: </dev/tcp/127.0.0.1/42022) 2>/dev/null && break; sleep 0.1; done
-for share in one two; do
+connect() {
+  local share=$1
   sshfs "root@127.0.0.1:$work/$share" "$work/disk/mnt/$share" -p 42022 -o allow_other \
     -o "IdentityFile=$work/key,StrictHostKeyChecking=no,UserKnownHostsFile=/dev/null,LogLevel=ERROR"
-done
+}
+connect one
+connect two
 
 as_user() { runuser -u "$account" -- env DRABSCAN_DATA="$work/data" "$@"; }
 traced() { local log=$1; shift; as_user strace -f -qq -e trace=file,getdents64 -o "$work/data/$log" "$program" "$@"; }
@@ -66,4 +69,21 @@ check "the report touches no share" '! grep -Eq "\"$mnt/(one|two)" "$work/data/r
 check "the report names the share it leaves out" 'grep -A3 "not included" "$work/report.txt" | grep -q "$mnt/two" && ! grep -A3 "not included" "$work/report.txt" | grep -q "$mnt/one "'
 as_user "$program" drives >"$work/after.txt"
 check "the drive list shows one scanned and one not" 'grep -q "mnt/one .*scanned just now" "$work/after.txt" && grep -q "mnt/two .*not scanned" "$work/after.txt"'
+
+# Unmounted, the folder of a share is still there, and empty.
+fusermount3 -u "$mnt/one"
+status=0; as_user "$program" scan "$mnt/one" >"$work/gone.txt" 2>&1 || status=$?
+check "a scan of a disconnected share is refused" '[ $status = 1 ] && grep -q "not connected" "$work/gone.txt"'
+check "and its last scan is kept" 'as_user "$program" report "$mnt/one" --by codec | grep -q "ProRes 422 HQ"'
+
+# A share that is connected while a slow local scan is running.
+fusermount3 -u "$mnt/two"
+as_user mkdir -p "$work/disk/busy"
+as_user bash -c 'cd "$1"; for a in {1..60}; do mkdir -p $a/{1..50}; done' _ "$work/disk/busy"
+as_user strace -f -qq -e trace=file,getdents64 --inject=getdents64:delay_enter=2000 -o "$work/data/during" \
+  "$program" scan "$work/disk" --readers 1 >"$work/during.txt" &
+scan=$!
+sleep 1; connect two; wait $scan
+check "a share connected during a scan is named" 'grep -q "$mnt/two" "$work/during.txt"'
+check "and none of its files is counted" 'grep -q "^1 file," "$work/during.txt" && ! grep -q "Market" "$work/data/during"'
 [ -z "$failed" ] || { tail -n +1 "$work"/*.txt; exit 1; }

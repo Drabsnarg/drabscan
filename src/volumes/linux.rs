@@ -3,10 +3,34 @@
 use super::{Drive, Kind};
 use std::ffi::OsString;
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
 
 pub fn drives() -> io::Result<Vec<Drive>> {
     Ok(parse(&std::fs::read("/proc/self/mountinfo")?))
+}
+
+/// Notices when something is mounted or unmounted. The system flags the open
+/// table as changed, so asking costs next to nothing.
+pub struct Watcher(std::fs::File);
+
+impl Watcher {
+    pub fn new() -> io::Result<Watcher> {
+        Ok(Watcher(std::fs::File::open("/proc/self/mountinfo")?))
+    }
+
+    /// The new list, if it changed since the last question.
+    pub fn changed(&mut self) -> io::Result<Option<super::Volumes>> {
+        let mut poll = libc::pollfd { fd: self.0.as_raw_fd(), events: libc::POLLPRI, revents: 0 };
+        // SAFETY: one valid entry, and a wait of zero.
+        if unsafe { libc::poll(&mut poll, 1, 0) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if poll.revents & (libc::POLLPRI | libc::POLLERR) == 0 {
+            return Ok(None);
+        }
+        super::Volumes::current().map(Some)
+    }
 }
 
 fn parse(table: &[u8]) -> Vec<Drive> {

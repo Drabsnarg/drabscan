@@ -48,7 +48,7 @@ fn transport(src: &mut Source, first: u64, stride: u64) -> io::Result<Option<Str
         };
         if pid == 0 && program_map.is_none() {
             // Program 0 points at network information instead of a program.
-            program_map = section.get(8..).unwrap_or(&[]).chunks_exact(4).find_map(|p| {
+            program_map = section.get(8..).unwrap_or(&[]).as_chunks::<4>().0.iter().find_map(|p| {
                 (p[0] != 0 || p[1] != 0).then(|| u16::from_be_bytes([p[2] & 0x1F, p[3]]))
             });
         } else if Some(pid) == program_map {
@@ -95,6 +95,18 @@ fn program(src: &mut Source) -> io::Result<Option<String>> {
         let part = src.read_up_to(at, 64 * 1024)?;
         if part.len() < 16 {
             break;
+        }
+        // A packet of video whose content opens the way H.264 does.
+        let h264 = part.windows(4).enumerate().any(|(at, code)| {
+            let [0, 0, 1, 0xE0..=0xEF] = code else { return false };
+            let skip = part.get(at + 8).map_or(0, |&more| 9 + more as usize);
+            match part.get(at + skip..).unwrap_or(&[]) {
+                [0, 0, 1, kind, ..] | [0, 0, 0, 1, kind, ..] => matches!(kind, 0x09 | 0x27 | 0x67),
+                _ => false,
+            }
+        });
+        if h264 {
+            return Ok(Some("H.264".into()));
         }
         if let Some(found) = find(part, &[0, 0, 1, 0xB3]) {
             // MPEG-2 follows its sequence header with an extension. MPEG-1 has none.

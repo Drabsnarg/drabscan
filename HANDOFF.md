@@ -9,8 +9,8 @@ A command line program with six commands: `drives`, `scan`, `report`, `archive`,
 
 | Done check from the plan | Answer | How it was checked |
 | --- | --- | --- |
-| Local folder and network share, normal account, on all three systems | Linux only | Real sshfs shares, scanned from an account without admin rights. Windows was tried in Wine only. macOS compiles but has not run |
-| A connected share that was not picked is listed and not read | Linux yes | `scripts/check-network-linux.sh` records every file call. In Wine, a network drive letter is listed as "not scanned" |
+| Local folder and network share, normal account, on all three systems | Linux yes | Real sshfs shares, scanned from an account without admin rights. On Windows and macOS only local folders have been scanned, by the tests |
+| A connected share that was not picked is listed and not read | Linux yes | `scripts/check-network-linux.sh` records every file call, also for a share connected while a scan runs. In Wine, a network drive letter is listed as "not scanned" |
 | A local scan skips a share mounted inside it | Linux yes | Same script, plus a test that runs on every system with a pretend mount |
 | Picking one share scans that one only | Linux yes | Same script |
 | File count and bytes match the system's count | Linux yes | 77,236 files, equal to `find`. `scripts/test.ps1` does the same on Windows |
@@ -20,7 +20,7 @@ A command line program with six commands: `drives`, `scan`, `report`, `archive`,
 | A million files: archive question and search under 1 second | Yes | 0.08 s and 0.11 s including startup; 0.41 s for `*.txt`. See `examples/made_up_index.rs` |
 | When 1% of the media changes, only those files are opened | Yes | `tests/scan.rs` |
 | Timed beside WinDirStat on one share and machine | **No** | Needs a Windows PC |
-| Tests pass on macOS, Linux, and Windows in both PowerShells | Linux only | All tests also pass as a Windows build in Wine. `scripts/test.ps1` ran in PowerShell 7 on Linux, never in 5.1 |
+| Tests pass on macOS, Linux, and Windows in both PowerShells | See Actions | `.github/workflows/ci.yml` runs them on GitHub's machines at every push |
 | README says Claude Code, license is MIT | Yes | |
 | Everything is made up, nothing from a workplace | Yes | Samples come from `scripts/make-samples.sh` |
 | Separate review passed, and publishing approved | **No** | Next step |
@@ -32,16 +32,23 @@ A command line program with six commands: `drives`, `scan`, `report`, `archive`,
   is coverage: MediaInfo knows more rare formats. Those show up as `Unlisted
   codec "xxxx"` or "codec not recognized" and still count in every total.
 
+## Review
+
+A separate review of the first version found 13 points, four of them serious. All
+are fixed, each with a test: shares connected during a scan, projects named
+"Other", unmounted shares replacing a good scan, newer scans of a folder inside an
+older one, Windows names that end in a dot, indexes from a newer version, missing
+formats (FLV, W64, raw DV, H.264 in VOB), and smaller ones.
+
 ## Next
 
-1. A separate review of this branch.
+1. The reviewer rechecks the fixes.
 2. The first line of the README introduction, which Drabsnarg writes.
-3. After a yes to push: `.github/workflows/ci.yml` runs the tests on real
-   Windows (PowerShell 5.1 and 7), macOS and Linux. It has never run.
-4. On a Windows PC: scan a share, then time drabscan and WinDirStat on that share,
+3. On a Windows PC: scan a share, then time drabscan and WinDirStat on that share,
    each twice, and write down both second runs. Until then no speed claims.
-5. On a Mac: `drives` with a share connected, then a scan of `/`, which should
+4. On a Mac: `drives` with a share connected, then a scan of `/`, which should
    skip the share and count `/Users` once.
+5. A `main` branch for reviewed work. The first branch pushed became the default.
 
 ## Open risks
 

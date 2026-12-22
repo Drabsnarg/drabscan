@@ -23,6 +23,26 @@ pub fn drives() -> io::Result<Vec<Drive>> {
     Ok(table.iter().map(drive).collect())
 }
 
+/// Notices when something is mounted or unmounted, by comparing the short list
+/// that the system keeps in memory.
+pub struct Watcher(Vec<Drive>);
+
+impl Watcher {
+    pub fn new() -> io::Result<Watcher> {
+        Ok(Watcher(drives()?))
+    }
+
+    /// The new list, if it changed since the last question.
+    pub fn changed(&mut self) -> io::Result<Option<super::Volumes>> {
+        let now = drives()?;
+        if now == self.0 {
+            return Ok(None);
+        }
+        self.0.clone_from(&now);
+        Ok(Some(super::Volumes { drives: now }))
+    }
+}
+
 fn drive(entry: &libc::statfs) -> Drive {
     // SAFETY: the system ends each of these fixed-size names with a zero byte.
     let text = |field: &[libc::c_char]| unsafe { CStr::from_ptr(field.as_ptr()) }.to_bytes();

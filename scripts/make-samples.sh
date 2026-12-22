@@ -45,5 +45,11 @@ one "${tone[@]}" -c:a flac tone.flac &
 one "${tone[@]}" -c:a libmp3lame tone.mp3 &
 one "${tone[@]}" -c:a pcm_s24le -ar 48000 -f mxf_opatom tone.mxf &
 one "${tone[@]}" -c:a libopus tone.ogg &
+one "${tone[@]}" -c:a pcm_s16le tone.w64 &
+one "${tone[@]}" -c:a aac tone.aac &
+one "${tone[@]}" -c:a mp2 tone.mp2 &
+one "${small[@]}" -c:v libx264 -pix_fmt yuv420p h264.flv &
+one "${small[@]}" -c:v libx264 -pix_fmt yuv420p -f vob h264.vob &
+one "${sd[@]}" -c:v dvvideo -pix_fmt yuv420p -f dv dv.dv &
 finish
 printf 'this is not a movie\n' > fake.mov

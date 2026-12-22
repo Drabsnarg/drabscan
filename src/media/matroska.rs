@@ -54,7 +54,9 @@ fn child(src: &mut Source, mut at: u64, limit: u64, id: u32) -> io::Result<Optio
 
 fn bytes(src: &mut Source, e: Option<Element>) -> io::Result<Vec<u8>> {
     match e {
-        Some(e) => Ok(src.read_up_to(e.body, (e.end - e.body).min(256) as usize)?.to_vec()),
+        Some(e) => {
+            Ok(src.read_up_to(e.body, e.end.saturating_sub(e.body).min(256) as usize)?.to_vec())
+        }
         None => Ok(Vec::new()),
     }
 }

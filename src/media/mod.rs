@@ -6,6 +6,7 @@
 
 mod asf;
 mod audio;
+mod flv;
 mod fourcc;
 mod isobmff;
 mod matroska;
@@ -29,10 +30,10 @@ pub enum FileKind {
 
 const PROBED: &[&str] = &[
     "3g2", "3gp", "aac", "ac3", "aif", "aifc", "aiff", "asf", "avi", "braw", "bwf", "caf", "crm",
-    "divx", "f4v", "flac", "flv", "insv", "lrv", "m2p", "m2t", "m2ts", "m2v", "m4a", "m4b", "m4v",
-    "mk3d", "mka", "mkv", "mod", "mov", "mp2", "mp3", "mp4", "mpeg", "mpg", "mts", "mxf", "oga",
-    "ogg", "ogv", "opus", "qt", "r3d", "rf64", "tod", "ts", "vob", "w64", "wav", "webm", "wma",
-    "wmv",
+    "dif", "divx", "dv", "f4v", "flac", "flv", "insv", "lrv", "m2p", "m2t", "m2ts", "m2v", "m4a",
+    "m4b", "m4v", "mk3d", "mka", "mkv", "mod", "mov", "mp2", "mp3", "mp4", "mpeg", "mpg", "mts",
+    "mxf", "oga", "ogg", "ogv", "opus", "qt", "r3d", "rf64", "tod", "ts", "vob", "w64", "wav",
+    "webm", "wma", "wmv",
 ];
 
 pub fn kind_from_name(name: &[u8]) -> FileKind {
@@ -71,6 +72,15 @@ pub fn probe(src: &mut Source) -> io::Result<Option<String>> {
     }
     if &head[4..7] == b"RED" {
         return Ok(Some("REDCODE RAW".into()));
+    }
+    if head.starts_with(b"FLV\x01") {
+        return flv::probe(src);
+    }
+    // Raw DV is a run of 80-byte blocks: a header, then subcode.
+    if head.starts_with(&[0x1F, 0x07, 0x00])
+        && src.array::<1>(80)?.is_some_and(|[kind]| kind & 0xE0 == 0x20)
+    {
+        return Ok(Some("DV".into()));
     }
     if let Some(found) = audio::probe(src, &head)? {
         return Ok(Some(found));

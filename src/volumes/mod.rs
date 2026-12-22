@@ -13,6 +13,8 @@ mod system;
 #[path = "windows.rs"]
 mod system;
 
+pub use system::Watcher;
+
 use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
 
@@ -85,7 +87,7 @@ fn is_share_name(path: &Path) -> bool {
 /// A path in the form drabscan compares and stores: no trailing separator, and
 /// on Windows in lower case, because `D:\Media` and `d:\media` are one folder.
 pub fn path_key(path: &Path) -> Vec<u8> {
-    let mut key = path.as_os_str().as_encoded_bytes().to_vec();
+    let mut key = plain_bytes(path);
     if cfg!(windows)
         && let Ok(text) = std::str::from_utf8(&key)
     {
@@ -113,6 +115,39 @@ pub fn resolve(path: &Path) -> io::Result<PathBuf> {
     // Some network drivers cannot resolve a path that they can read fine.
     let full = std::fs::canonicalize(path).or_else(|_| std::path::absolute(path))?;
     Ok(without_verbatim_prefix(full))
+}
+
+/// A path as drabscan stores and shows it.
+pub fn plain_bytes(path: &Path) -> Vec<u8> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if cfg!(windows) {
+        if let Some(share) = bytes.strip_prefix(br"\\?\UNC\") {
+            return [br"\\", share].concat();
+        }
+        if let Some(plain) = bytes.strip_prefix(br"\\?\") {
+            return plain.to_vec();
+        }
+    }
+    bytes.to_vec()
+}
+
+/// The form of a path that Windows takes literally. Without it, Windows drops a
+/// dot or space at the end of a name and then cannot find the folder it listed.
+#[cfg(windows)]
+pub fn exact(path: &Path) -> PathBuf {
+    match path.to_str() {
+        Some(text) if text.starts_with(r"\\?\") => path.into(),
+        Some(text) => match text.strip_prefix(r"\\") {
+            Some(share) => format!(r"\\?\UNC\{share}").into(),
+            None => format!(r"\\?\{text}").into(),
+        },
+        None => path.into(),
+    }
+}
+
+#[cfg(not(windows))]
+pub fn exact(path: &Path) -> PathBuf {
+    path.into()
 }
 
 #[cfg(windows)]

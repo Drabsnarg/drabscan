@@ -51,6 +51,12 @@ names_codec! {
     mp3: "tone.mp3" => "Audio: MP3";
     sound_only_mxf: "tone.mxf" => "Audio: PCM";
     opus: "tone.ogg" => "Audio: Opus";
+    flv: "h264.flv" => "H.264";
+    h264_vob: "h264.vob" => "H.264";
+    raw_dv: "dv.dv" => "DV";
+    w64: "tone.w64" => "Audio: PCM";
+    aac: "tone.aac" => "Audio: AAC";
+    mp2: "tone.mp2" => "Audio: MPEG";
 }
 
 #[test]
@@ -61,6 +67,25 @@ fn a_file_that_only_looks_like_a_movie_has_no_codec() {
 #[test]
 fn an_empty_file_has_no_codec() {
     assert_eq!(probe(&mut Source::from_bytes(&[])).unwrap(), None);
+}
+
+#[test]
+fn text_and_filler_are_not_mistaken_for_sound() {
+    let utf16: Vec<u8> =
+        "export const a = 1;\n".repeat(50).encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let utf16 = [&[0xFF, 0xFE], &utf16[..]].concat();
+    for bytes in [utf16, vec![0xFF; 5000], [&[0xFF, 0xFB, 0x90, 0x00][..], &[0; 5000]].concat()] {
+        assert_eq!(probe(&mut Source::from_bytes(&bytes)).unwrap(), None);
+    }
+}
+
+/// An element whose header crosses the end of the element around it.
+#[test]
+fn a_matroska_header_past_its_parent_is_harmless() {
+    let mut bytes = vec![0x1A, 0x45, 0xDF, 0xA3, 0x80, 0x18, 0x53, 0x80, 0x67, 0x89];
+    bytes.extend([0x16, 0x54, 0xAE, 0x6B, 0x84]); // Tracks, 4 bytes long
+    bytes.extend([0xAE, 0x82, 0x83, 0x40, 0x01, 0x01, 0x01, 0x01]); // TrackType with a long size
+    let _ = probe(&mut Source::from_bytes(&bytes));
 }
 
 /// Cameras write the index at the end, after the picture data.

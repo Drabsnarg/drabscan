@@ -9,7 +9,11 @@ const NOW: i64 = 1_790_000_000;
 
 /// Builds an index from `(path, size, days old)`.
 fn index(files: &[(&str, u64, i64)]) -> Index {
-    let mut b = Builder::new(b"/data".to_vec(), NOW);
+    index_of("/data", NOW, files)
+}
+
+fn index_of(root: &str, scanned_at: i64, files: &[(&str, u64, i64)]) -> Index {
+    let mut b = Builder::new(root.as_bytes().to_vec(), scanned_at);
     let mut dirs = std::collections::HashMap::from([(String::new(), 0u32)]);
     for (path, size, days) in files {
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
@@ -162,4 +166,81 @@ fn search_stays_inside_the_chosen_folder() {
     let i = sample();
     let harbor = Selection::inside(&i, b"/data/Harbor").unwrap();
     assert_eq!(Query::new("mov").run(&harbor).len(), 1);
+}
+
+#[test]
+fn a_project_may_be_called_other() {
+    let i = index(&[("Other Projects 2019/a.mov", 5000, 1000), ("b", 1, 1)]);
+    let plan = report::archive(&Selection::whole(&i), 1, 4000, 180, NOW);
+    assert_eq!(rows(&plan.projects), [("Other Projects 2019", 5000)]);
+    let all = report::by_project(&Selection::whole(&i), 1);
+    assert_eq!(all.iter().map(|r| r.other).collect::<Vec<_>>(), [false, true]);
+}
+
+/// The parent was scanned first. `Harbor` was then scanned again and `New` added.
+fn rescanned() -> Vec<Index> {
+    vec![
+        index_of(
+            "/data",
+            NOW - 100,
+            &[
+                ("Harbor/raw/old.mov", 500, 800),
+                ("Harbor/gone.mov", 40, 800),
+                ("Market/a.mov", 300, 1000),
+            ],
+        ),
+        index_of("/data/Harbor", NOW - 50, &[("raw/old.mov", 500, 800), ("raw/new.mov", 7, 2)]),
+        index_of("/data/New", NOW - 20, &[("clip.mov", 9000, 1)]),
+    ]
+}
+
+#[test]
+fn a_newer_scan_of_a_folder_replaces_that_part_of_an_older_one() {
+    let scans = rescanned();
+    let all = Selection::all(&scans);
+    assert_eq!(all.total(), (9807, 4));
+    // Still seen from the parent: Harbor is one project, wherever it was scanned.
+    assert_eq!(
+        rows(&report::by_project(&all, 1)),
+        [("New", 9000), ("Harbor", 507), ("Market", 300), ("Other: not in a project folder", 0)]
+    );
+    assert!(rows(&report::by_project(&all, 2)).contains(&("Harbor/raw", 507)));
+    assert_eq!(Query::new("new").run(&all).len(), 2, "the folder New and new.mov");
+    assert_eq!(Query::new("gone").run(&all).len(), 0);
+}
+
+#[test]
+fn a_chosen_folder_uses_the_newest_scan_of_each_part() {
+    let scans = rescanned();
+    let at = |path: &str| Selection::at(&scans, path.as_bytes()).map(|s| s.total());
+    assert_eq!(at("/data"), Some((9807, 4)));
+    assert_eq!(at("/data/Harbor"), Some((507, 2)));
+    assert_eq!(at("/data/Harbor/raw"), Some((507, 2)));
+    assert_eq!(at("/data/Market"), Some((300, 1)));
+    assert_eq!(at("/data/New"), Some((9000, 1)));
+    assert_eq!(at("/"), None, "never scanned as a whole");
+}
+
+#[test]
+fn a_newer_scan_of_the_parent_wins() {
+    let mut scans = rescanned();
+    scans[0].scanned_at = NOW;
+    assert_eq!(Selection::all(&scans).total(), (840, 3));
+}
+
+#[test]
+fn separate_scans_are_named_by_their_full_path() {
+    let scans = [index_of("/a", NOW, &[("p/x", 1, 1)]), index_of("/b", NOW, &[("p/x", 2, 1)])];
+    let all = report::by_project(&Selection::all(&scans), 1);
+    assert_eq!(rows(&all)[..2], [("/b/p", 2), ("/a/p", 1)]);
+}
+
+#[test]
+fn absurd_sizes_do_not_wrap_around() {
+    let i = index(&[("p/a", u64::MAX, 900), ("p/b", 5, 900)]);
+    let all = Selection::whole(&i);
+    assert_eq!(all.total().0, u64::MAX);
+    assert_eq!(i.total_size(), u64::MAX);
+    assert_eq!(report::by_codec(&all)[0].size, u64::MAX);
+    assert!(report::archive(&all, 1, 1000, 1, NOW).enough);
 }

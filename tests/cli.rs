@@ -208,3 +208,79 @@ fn unread_lists_every_folder() {
         assert!(all.lines().any(|l| l.contains(&format!("locked {n} "))), "{n}: {all}");
     }
 }
+
+fn index_file(s: &Setup) -> std::path::PathBuf {
+    fs::read_dir(s.keep.path().join("data")).unwrap().next().unwrap().unwrap().path()
+}
+
+/// What an unmounted share looks like: its folder is there, and empty.
+#[test]
+fn a_folder_that_became_empty_does_not_replace_a_good_scan() {
+    let s = scanned();
+    fs::remove_dir_all(s.media()).unwrap();
+    fs::create_dir(s.media()).unwrap();
+    let out = s.run(&["scan", "media"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--replace"), "{out:?}");
+    assert!(s.ok(&["report"]).contains("Harbor Film"));
+    s.ok(&["scan", "media", "--replace"]);
+    assert!(!s.ok(&["report"]).contains("Harbor Film"));
+}
+
+#[test]
+fn a_share_that_is_no_longer_connected_does_not_replace_a_good_scan() {
+    let s = scanned();
+    let file = index_file(&s);
+    let mut index = drabscan::index::Index::load(&file).unwrap();
+    index.network = true;
+    index.save(&file).unwrap();
+    fs::remove_dir_all(s.media().join("Harbor Film")).unwrap();
+    let out = s.run(&["scan", "media"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not connected"), "{out:?}");
+    assert!(s.ok(&["report"]).contains("Harbor Film"));
+}
+
+#[test]
+fn an_index_from_a_newer_version_is_left_alone() {
+    let s = scanned();
+    let file = index_file(&s);
+    let mut bytes = fs::read(&file).unwrap();
+    bytes[8..12].copy_from_slice(&900u32.to_le_bytes());
+    fs::write(&file, &bytes).unwrap();
+    let out = s.run(&["scan", "media"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("newer drabscan"));
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+}
+
+#[test]
+fn files_left_by_a_killed_scan_are_cleaned_up_and_nothing_else_is() {
+    let s = scanned();
+    let data = s.keep.path().join("data");
+    let name = index_file(&s).file_stem().unwrap().to_str().unwrap().to_string();
+    let hours = |n: u64| std::time::SystemTime::now() - std::time::Duration::from_secs(n * 3600);
+    let put = |name: &str, modified| {
+        let file = fs::File::create(data.join(name)).unwrap();
+        file.set_modified(modified).unwrap();
+    };
+    put(&format!("{name}.tmp4242"), hours(2));
+    // Perhaps being written right now by another scan.
+    put(&format!("{name}.tmp4243"), hours(0));
+    put("notes.tmp1", hours(2));
+    put(&format!("{name}.tmpx"), hours(2));
+    s.ok(&["scan", "media"]);
+    let mut left: Vec<_> = fs::read_dir(&data)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    let mut want = [
+        format!("{name}.drabscan"),
+        format!("{name}.tmp4243"),
+        format!("{name}.tmpx"),
+        "notes.tmp1".into(),
+    ];
+    want.sort();
+    assert_eq!(left, want);
+}

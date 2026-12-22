@@ -8,7 +8,8 @@ NAS or network share in mind.
 
 It was built with [Claude Code](https://claude.com/claude-code).
 
-> This is the first version. There is no window and no installer yet.
+> This is an early version. It runs in a terminal. There is no window, no
+> installer and no ready-made download yet, so for now you build it yourself.
 
 ## What it answers
 
@@ -23,7 +24,33 @@ It was built with [Claude Code](https://claude.com/claude-code).
 
 Answers come from a saved scan, so they do not touch the drive again.
 
-## Use it
+## Get it
+
+You need [Rust](https://rust-lang.org/tools/install) 1.88 or later and
+[Git](https://git-scm.com). On Windows, the Rust installer also offers the
+Microsoft build tools it needs. The same three commands work on all systems:
+
+```
+git clone https://github.com/Drabsnarg/drabscan
+cd drabscan
+cargo build --release
+```
+
+The program is one file: `target\release\drabscan.exe` on Windows and
+`target/release/drabscan` on macOS and Linux. Put it wherever you like. It needs
+no administrator rights.
+
+## Run it
+
+drabscan runs in a terminal, so double-clicking it only flashes a window. Open a
+terminal in the folder that holds the program:
+
+- **Windows:** in File Explorer, right-click the folder, choose "Open in
+  Terminal", and type `.\drabscan drives`.
+- **macOS and Linux:** open Terminal, `cd` to the folder, and type
+  `./drabscan drives`.
+
+Then scan something and ask about it:
 
 ```
 drabscan drives                      list drives, and which have been scanned
@@ -33,6 +60,13 @@ drabscan archive 10TB                what to archive to free 10 TB
 drabscan find "harbor interview"     find files and folders by name
 drabscan unread                      folders that could not be read
 ```
+
+`drabscan help scan` shows the options of a command, here of `scan`.
+
+The program is not signed. If you copy it to another computer, Windows may say
+"Windows protected your PC", and macOS may say it could not verify the program.
+That only means nobody has paid to vouch for it. Run it if you built it yourself
+or trust whoever did.
 
 An example with made-up projects:
 
@@ -58,9 +92,23 @@ carries on from the last save. It saves about every 15 seconds.
   until you name one. A local scan skips any share mounted inside it and says so.
 - **Hide gaps.** Folders it could not read, and drives it left out, are named
   below the totals.
-- **Send anything anywhere.** Scans stay on your computer: in
-  `%LOCALAPPDATA%\drabscan` on Windows, `~/Library/Application Support/drabscan`
-  on macOS and `~/.local/share/drabscan` on Linux. `--data` picks another folder.
+- **Send anything anywhere.** Everything stays on your computer.
+
+## Files it keeps
+
+drabscan saves one file per scanned folder, about 50 MB for a million files:
+
+| System | Folder |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\drabscan` |
+| macOS | `~/Library/Application Support/drabscan` |
+| Linux | `~/.local/share/drabscan` |
+
+`--data` picks another folder. While it saves, a temporary file sits beside the
+real one. If a scan is killed at that moment, a later scan removes the leftover
+once it is an hour old. drabscan writes no log and leaves nothing anywhere else.
+
+**To remove drabscan,** delete the program and that folder.
 
 ## Good to know
 
@@ -71,17 +119,26 @@ carries on from the last save. It saves about every 15 seconds.
 - Files that OneDrive or iCloud keep online only are counted, but never opened,
   because opening one would download it.
 - drabscan works from a normal account and sees what that account can see.
+- If a network share is not connected, or a folder that had files is suddenly
+  empty, drabscan keeps the last good scan. `--replace` overrules that.
+- A folder you scan by itself counts with its newest scan, also in reports about
+  the folder around it.
 
-## Build it
+## Known limits
 
-With [Rust](https://rust-lang.org) 1.88 or later:
+- Rare codecs show up as `Unlisted codec "xxxx"` or "codec not recognized". They
+  still count in every total.
+- A file whose content changes while its size and date stay the same keeps its
+  old codec. `drabscan scan --recheck` opens every media file again.
+- A scan stopped while it is still listing files starts over next time.
+- If a network drive hangs, the scan waits for as long as your system does.
+- On macOS, search can miss accented names that the disk stores in a split form.
 
-```
-cargo build --release
-```
+## Test it
 
-The program is then in `target/release`. Run the tests with `cargo test`, or on
-Windows with `scripts/test.ps1`, in Windows PowerShell 5.1 or PowerShell 7.
+`cargo test` runs the tests. On Windows, `scripts/test.ps1` runs everything, in
+Windows PowerShell 5.1 or PowerShell 7. The sample media files are generated test
+patterns, made by `scripts/make-samples.sh`.
 
 ## License
 

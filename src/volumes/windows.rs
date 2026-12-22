@@ -34,6 +34,26 @@ pub fn drives() -> io::Result<Vec<Drive>> {
     Ok(found)
 }
 
+/// Notices when a drive letter comes or goes. A share cannot appear inside a
+/// local folder here except as a link, and links are never followed.
+pub struct Watcher(u32);
+
+impl Watcher {
+    pub fn new() -> io::Result<Watcher> {
+        Ok(Watcher(unsafe { GetLogicalDrives() }))
+    }
+
+    /// The new list, if it changed since the last question.
+    pub fn changed(&mut self) -> io::Result<Option<super::Volumes>> {
+        let now = unsafe { GetLogicalDrives() };
+        if now == self.0 {
+            return Ok(None);
+        }
+        self.0 = now;
+        super::Volumes::current().map(Some)
+    }
+}
+
 /// The share behind a mapped letter such as `Z:`. Answered from Windows' own
 /// list, so it works while the server is off.
 fn share_of(letter: &str) -> Option<String> {
