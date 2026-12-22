@@ -1,9 +1,9 @@
 //! Walks a folder with several readers at once, then reads codecs from the
 //! media files that are new or changed.
 
-use crate::index::{Builder, Index, NO_DATE, NewFile, SkipReason, Skipped, Unread, codec};
+use crate::index::{Builder, Index, NO_DATE, NewFile, SkipReason, Skipped, Unread, codec, key};
 use crate::media::{self, FileKind, source::Source};
-use crate::volumes::{Drive, Kind, Volumes, exact, path_key, plain_bytes};
+use crate::volumes::{Drive, Kind, Volumes, exact, is_inside, path_key, plain_bytes};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
@@ -90,6 +90,7 @@ pub fn run(mut options: Options) -> io::Result<(Index, Summary)> {
     }
 
     let mut index = walk.builder.finish();
+    guard.name_late_drives(&mut index)?;
     let summary = Summary { opened: walk.to_open.len(), reused: walk.reused };
     read_codecs(&mut options, &guard, &mut index, walk.to_open);
     Ok((index, summary))
@@ -167,6 +168,26 @@ impl<'a> Guard<'a> {
         let drive = drives.volumes.containing(path)?;
         let reason = skip_reason(drive.kind)?;
         (Some(drive) != self.home.as_ref()).then(|| (reason, drive.source.clone()))
+    }
+
+    /// Adds the drives that were connected after the scan had passed their
+    /// folder. Nothing on them was read, and the report has to say so.
+    fn name_late_drives(&self, index: &mut Index) -> io::Result<()> {
+        let drives = self.drives()?;
+        if !drives.changed {
+            return Ok(());
+        }
+        for (place, drive) in &drives.mounts {
+            let Some(reason) = skip_reason(drive.kind) else { continue };
+            if index.skipped.iter().any(|s| is_inside(place, &key(&s.path))) {
+                continue;
+            }
+            let mut above = drive.path.ancestors().skip(1);
+            let dir = above.find_map(|path| index.find_dir(&plain_bytes(path))).unwrap_or(0);
+            let (path, source) = (plain_bytes(&drive.path), drive.source.clone());
+            index.skipped.push(Skipped { path, dir, reason, source });
+        }
+        Ok(())
     }
 
     fn lost_root(&self) -> io::Result<bool> {

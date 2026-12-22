@@ -440,3 +440,22 @@ fn names_that_windows_itself_struggles_with_are_counted() {
     assert!(unread.is_empty(), "{unread:?}");
     assert!(!index.file_path(0).starts_with(br"\\?\"), "paths are stored the way people type them");
 }
+
+/// The scan has already passed the empty folder when a share is mounted on it.
+#[test]
+fn a_share_connected_behind_the_scan_is_still_named() {
+    let f = Folder::new();
+    fs::create_dir_all(f.root.join("mnt/nas")).unwrap();
+    f.write("a.txt", &[1; 9]);
+    let before = Volumes::default();
+    let after = Volumes { drives: vec![network(f.root.join("mnt").join("nas"))] };
+    // Asked once at the start, twice for each of three folders, once at the end.
+    for moment in 1..=7 {
+        let changes = changes_after(moment, after.clone());
+        let options =
+            Options { changes: Some(&changes), readers: 1, ..Options::new(&f.root, &before) };
+        let (index, _) = scan::run(options).unwrap();
+        assert_eq!(index.skipped.len(), 1, "moment {moment}: {:?}", index.skipped);
+        assert_eq!(index.total_size(), 9);
+    }
+}
