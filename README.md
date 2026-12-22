@@ -53,8 +53,8 @@ on it, and a scan can be cancelled.
   the middle to go back. Point at a slice to see its name and size.
 - **Find** searches names as you type.
 - **Codec, Project and Age** are the three breakdowns.
-- **Archive** suggests which projects to move away to free the space you name.
-- **Left out** lists what was not read.
+- **Free up space** suggests which projects to move away to free the space you name.
+- **Not scanned** lists what was not read.
 
 Right-click a line or a slice to open its folder, copy its path or save the list
 for a spreadsheet. There is nothing that changes, moves or deletes your files,
@@ -111,13 +111,25 @@ carries on from the last save. It saves about every 15 seconds.
 `drabscan-window` has four views: Folders (the ring), Files (lists and search), Split (both) and
 Apps. Click a codec, project or age row to list its files.
 
-Find has buttons for video, audio, pictures and so on, boxes for type and size, choices for codec,
-date and drive, and matching by case, whole word or folder name. A set of filters can be saved under
-a name. You can also type `ext:mov,mxf`, `size:>1GB`, `age:>6m`, `codec:prores`, `in:name` or
+Find lists every file and folder until you narrow it. The kind buttons can be pressed together,
+such as Video and Folders. Advanced holds the rest: codecs, dates and drives (any number of each),
+type, size, and matching by case, whole word or folder name. A set of filters can be saved under a
+name. You can also type `ext:mov,mxf`, `size:>1GB`, `age:>6m`, `codec:prores`, `in:name` or
 `-word`. In the terminal, put `--` before a `-word`.
 
+The list can be shown as details, tiles or icons, in three densities, with a preview of the chosen
+item. On Windows the icons and thumbnails are the system's own. A preview or thumbnail reads the
+file, and nothing is ever run or changed. Files kept online only are left alone, and on a network
+drive only the file you choose is read.
+
+An exported list is named for its drives and the time, and says both at its top.
+
+Free up space suggests which projects to move away to free the room you name. It moves nothing.
+Not scanned lists what was left out.
+
 The Apps view (Windows) lists installed apps. Tick several, confirm, and each one's own uninstaller
-runs in turn. Results go to `uninstall.log` beside the saved scans.
+runs in turn. What happened is shown at once, and History keeps it, from `uninstall.log` beside the
+saved scans.
 
 To update drabscan, run the newer setup over the installed one.
 
@@ -197,6 +209,9 @@ so removing those two removes everything. Your own files are not affected.
    `drabscan.log` and `drabscan.old.log` in that folder too.
 
 Rust and Git are separate programs. Remove them only if nothing else needs them.
+
+The window's typefaces are Inter, Big Shoulders Display and IBM Plex Mono, each under the SIL
+Open Font License. Their licences are in `window/assets/fonts`.
 
 ## Good to know
 
