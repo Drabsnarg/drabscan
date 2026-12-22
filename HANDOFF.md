@@ -56,6 +56,15 @@ licence notices of the libraries and of the fonts built into the window.
 Next: a review by a fresh session; then the Windows installer, which needs Inno
 Setup on the build PC.
 
+**Open question for CJ:** may Inno Setup be downloaded from jrsoftware.org and
+installed? Until a yes, there is no Windows installer.
+
+**Asked for, not started:** a check of the apps installed on a computer. It only
+reports; the person picks what to uninstall. It is its own command, so it never
+waits on a folder scan or duplicate hashing. Tests use made-up data, and no real
+app list, machine name or report goes into this repo. Scripts pass in
+PowerShell 5.1 and 7, tests first. It is meant for its own session.
+
 ## Choices that differ from the plan
 
 - **Codecs are read by our own code, not the MediaInfo library.** This keeps the
