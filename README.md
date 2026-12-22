@@ -69,8 +69,9 @@ on it, and a scan can be cancelled.
 - **Not scanned** lists what was not read.
 
 Right-click a line or a slice to open its folder, copy its path or save the list
-for a spreadsheet. There is nothing that changes, moves or deletes your files,
-and saving a list never replaces a file that is already there.
+for a spreadsheet. The ring, the lists and the search change, move and delete
+nothing, and saving a list never replaces a file that is already there. The Apps
+view is different: it removes the apps you tick and confirm.
 
 ## In a terminal
 
@@ -188,7 +189,9 @@ computer, so look it over before you share it.
 
 ## What it will not do
 
-- **Change your files.** It only reads.
+- **Change the files it scans.** Scanning, searching and the reports only read. The
+  one thing that removes anything is the Apps view: for the apps you tick and confirm,
+  it runs their uninstallers on Windows, or moves them to the Trash on a Mac.
 - **Scan a network drive by itself.** Network drives are listed as "not scanned"
   until you name one. A local scan skips any share mounted inside it and says so.
 - **Hide gaps.** Folders it could not read, and drives it left out, are named
