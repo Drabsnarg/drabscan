@@ -1,15 +1,17 @@
 # drabscan
 
-<!-- PLACEHOLDER: Drabsnarg writes the first line of the introduction here. -->
+Drabscan is a file scanner that shows drive status in a visually intuitive and
+easily navigable way, including NAS drives if selected, alongside a file index
+that can help manage those files.
 
-drabscan shows what is using your disk space by codec, project and age. It is a
-command line program for Windows, macOS and Linux, made with video projects on a
-NAS or network share in mind.
+> **Not here yet:** the visual part. This first version runs in a terminal and
+> prints tables. There is no window, no installer and no ready-made download, so
+> for now you build it yourself.
+
+It shows what is using your disk space by codec, project and age, on Windows,
+macOS and Linux. It is made with video projects on a NAS or network share in mind.
 
 It was built with [Claude Code](https://claude.com/claude-code).
-
-> This is an early version. It runs in a terminal. There is no window, no
-> installer and no ready-made download yet, so for now you build it yourself.
 
 ## What it answers
 
@@ -108,7 +110,24 @@ drabscan saves one file per scanned folder, about 50 MB for a million files:
 real one. If a scan is killed at that moment, a later scan removes the leftover
 once it is an hour old. drabscan writes no log and leaves nothing anywhere else.
 
-**To remove drabscan,** delete the program and that folder.
+## Remove it
+
+There is no uninstaller yet, because there is no installer. drabscan adds only
+the program and its saved scans to your computer, so removing those two removes
+everything. Your own files are not affected.
+
+1. Delete the program, and the `drabscan` folder you built it in.
+2. Delete the folder with the saved scans:
+   - **Windows:** press Windows+R, enter `%LOCALAPPDATA%`, and delete the
+     `drabscan` folder there.
+   - **macOS:** in Finder choose Go > Go to Folder, enter
+     `~/Library/Application Support`, and move the `drabscan` folder to the Trash.
+   - **Linux:** open `~/.local/share` in your file manager and delete the
+     `drabscan` folder. If you have set `XDG_DATA_HOME`, look there instead.
+3. If you used `--data` or set `DRABSCAN_DATA`, delete the `.drabscan` files in
+   that folder too.
+
+Rust and Git are separate programs. Remove them only if nothing else needs them.
 
 ## Good to know
 

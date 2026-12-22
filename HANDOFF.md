@@ -43,12 +43,13 @@ formats (FLV, W64, raw DV, H.264 in VOB), and smaller ones.
 ## Next
 
 1. The reviewer rechecks the fixes.
-2. The first line of the README introduction, which Drabsnarg writes.
-3. On a Windows PC: scan a share, then time drabscan and WinDirStat on that share,
+2. On a Windows PC: scan a share, then time drabscan and WinDirStat on that share,
    each twice, and write down both second runs. Until then no speed claims.
-4. On a Mac: `drives` with a share connected, then a scan of `/`, which should
+3. On a Mac: `drives` with a share connected, then a scan of `/`, which should
    skip the share and count `/Users` once.
-5. A `main` branch for reviewed work. The first branch pushed became the default.
+4. A `main` branch for reviewed work. The first branch pushed became the default.
+5. Release 2 brings the installers. Each needs a real uninstaller that removes the
+   program and offers to remove the saved scans.
 
 ## Open risks
 
