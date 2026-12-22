@@ -131,7 +131,7 @@ name. You can also type `ext:mov,mxf`, `size:>1GB`, `age:>6m`, `codec:prores`, `
 `-word`. In the terminal, put `--` before a `-word`.
 
 The list can be shown as details, tiles or icons, in three densities, with a preview of the chosen
-item. On Windows the icons and thumbnails are the system's own. A preview or thumbnail reads the
+item. The icons are the system's own on Windows and macOS, and so are the thumbnails on Windows. A preview or thumbnail reads the
 file, and nothing is ever run or changed. Files kept online only are left alone, and on a network
 drive only the file you choose is read.
 

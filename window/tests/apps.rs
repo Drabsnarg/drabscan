@@ -399,6 +399,8 @@ mod bundles {
         assert_eq!(names, [("Paint & Draw é", "2.5"), ("Tool", "7")]);
         assert_eq!(list[0].how, How::Bundle("org.example.paint".into()));
         assert_eq!(list[0].key, paint.to_str().unwrap());
+        // The Apps view asks the system for the icon of the bundle itself.
+        assert_eq!(list[0].icon, list[0].key);
         let plist = std::fs::metadata(paint.join("Contents/Info.plist")).unwrap().len();
         assert_eq!(list[0].size, Some(5000 + plist));
         assert_eq!(problems.len(), 1, "{problems:?}");

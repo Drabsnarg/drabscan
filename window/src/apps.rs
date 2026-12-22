@@ -618,6 +618,8 @@ pub mod mac {
             let Some(key) = path.to_str() else { continue };
             apps.push(InstalledApp {
                 key: key.into(),
+                // The system reads the icon out of the bundle.
+                icon: key.into(),
                 name: take("CFBundleDisplayName").or_else(|| take("CFBundleName")).unwrap_or(stem),
                 version: take("CFBundleShortVersionString")
                     .or_else(|| take("CFBundleVersion"))
@@ -626,7 +628,6 @@ pub mod mac {
                 size: size_of(&path),
                 installed: String::new(),
                 how: How::Bundle(id),
-                icon: String::new(),
             });
         }
     }

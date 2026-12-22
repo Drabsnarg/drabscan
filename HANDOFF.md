@@ -170,3 +170,11 @@ uninstall that moves apps to the Trash. The two odd uninstall commands noted und
 correctly. A second Claude session read the code and found no serious problem.
 
 Not tried: anything on a real Mac, and a real network share for the ring change.
+
+## Mac icons (after 0.4.0)
+
+First try on a real Mac: most files and the apps had no icon, because icons were only ever fetched
+on Windows. The Mac now asks AppKit for them, and apps show their own in Find and in the Apps view.
+Type-checked and linted for `x86_64-apple-darwin` from Windows, and `scripts/test.ps1` passed in
+PowerShell 5.1 and 7. The test that draws real icons runs only on a Mac and has not run yet. Not
+reviewed by a second session. No thumbnails on a Mac yet. App removal on a Mac is still not tried.

@@ -333,8 +333,90 @@ mod system {
     }
 }
 
+/// A Mac hands out icons through AppKit. Thumbnails are not asked for yet.
+#[cfg(target_os = "macos")]
+mod system {
+    use super::Pixels;
+    use objc2::AnyThread;
+    use objc2::rc::{Retained, autoreleasepool};
+    use objc2_app_kit::{
+        NSBitmapImageRep, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage, NSWorkspace,
+    };
+    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+    use std::path::Path;
+
+    /// Pixels on each side: sharp at the largest size shown on a Retina screen.
+    const SIDE: usize = 96;
+
+    pub fn start() {}
+    pub fn online_only(_: &Path) -> bool {
+        false
+    }
+    pub fn picture(_: &Path, _: u32) -> Option<Pixels> {
+        None
+    }
+
+    pub fn kind(extension: &str, folder: bool) -> Option<Pixels> {
+        // Takes an extension or a type name; these two are type names.
+        let kind = match (folder, extension) {
+            (true, _) => "public.folder",
+            (false, "") => "public.data",
+            (false, extension) => extension,
+        };
+        autoreleasepool(|_| {
+            // Deprecated for `iconForContentType`, which wants one more library.
+            #[allow(deprecated)]
+            let icon = NSWorkspace::sharedWorkspace().iconForFileType(&NSString::from_str(kind));
+            drawn(&icon)
+        })
+    }
+
+    /// The icon of an app or a file, which reads that item.
+    pub fn own(path: &Path) -> Option<Pixels> {
+        std::fs::symlink_metadata(path).ok()?;
+        let path = path.to_str()?;
+        autoreleasepool(|_| {
+            drawn(&NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path)))
+        })
+    }
+
+    /// Draws the icon into pixels of our own.
+    fn drawn(icon: &Retained<NSImage>) -> Option<Pixels> {
+        let side = SIDE as isize;
+        // SAFETY: with no planes given, the picture makes and owns its buffer,
+        // which is read only while it lives and only as far as its rows go.
+        unsafe {
+            let bitmap = NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(),
+                std::ptr::null_mut(),
+                side,
+                side,
+                8,
+                4,
+                true,
+                false,
+                NSDeviceRGBColorSpace,
+                side * 4,
+                32,
+            )?;
+            let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap)?;
+            NSGraphicsContext::saveGraphicsState_class();
+            NSGraphicsContext::setCurrentContext(Some(&context));
+            let whole = NSSize::new(SIDE as f64, SIDE as f64);
+            icon.drawInRect(NSRect::new(NSPoint::new(0.0, 0.0), whole));
+            NSGraphicsContext::restoreGraphicsState_class();
+            let data = bitmap.bitmapData();
+            if data.is_null() || bitmap.bytesPerRow() != side * 4 {
+                return None;
+            }
+            let rgba = std::slice::from_raw_parts(data, SIDE * SIDE * 4).to_vec();
+            Some(Pixels { width: SIDE, height: SIDE, rgba })
+        }
+    }
+}
+
 /// Elsewhere the window draws its own simple icons, and shows text only.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod system {
     use super::Pixels;
     use std::path::Path;
@@ -351,5 +433,28 @@ mod system {
     }
     pub fn picture(_: &Path, _: u32) -> Option<Pixels> {
         None
+    }
+}
+
+/// Only a Mac can answer these, so GitHub's Macs are where they run.
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::system;
+
+    /// Something was drawn, in the shape the window expects.
+    fn drawn(pixels: Option<super::Pixels>) {
+        let pixels = pixels.expect("an icon");
+        assert_eq!(pixels.rgba.len(), pixels.width * pixels.height * 4);
+        assert!(pixels.rgba.chunks(4).any(|p| p[3] > 0), "the icon is empty");
+    }
+
+    #[test]
+    fn the_system_hands_out_icons_for_files_folders_and_apps() {
+        system::start();
+        drawn(system::kind("mov", false));
+        drawn(system::kind("no-such-kind", false));
+        drawn(system::kind("", false));
+        drawn(system::kind("", true));
+        drawn(system::own(std::path::Path::new("/System/Applications/Calculator.app")));
     }
 }

@@ -249,7 +249,8 @@ impl AppsView {
                 ui.horizontal(|ui| {
                     let (spot, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
                     let own = (!app.icon.is_empty()).then(|| Want::Own(app.icon.clone().into()));
-                    let plain = Want::Kind { extension: "exe".into(), folder: false };
+                    let like = if matches!(app.how, How::Bundle(_)) { "app" } else { "exe" };
+                    let plain = Want::Kind { extension: like.into(), folder: false };
                     let texture = own.and_then(|w| art.picture(&w)).or_else(|| art.picture(&plain));
                     if let Some(texture) = texture {
                         egui::Image::new(&texture).paint_at(ui, spot);

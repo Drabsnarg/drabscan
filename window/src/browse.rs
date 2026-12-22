@@ -71,10 +71,22 @@ fn far(told: &Told, networks: &[Vec<u8>]) -> bool {
     networks.iter().any(|root| is_inside(&told.hit.path, root))
 }
 
+/// Whether the item has an icon of its own rather than the one for its kind.
+/// A Mac app is a folder that carries one.
+fn carries_own_icon(name: &str, extension: &str, folder: bool, mac: bool) -> bool {
+    if folder {
+        mac && name.to_ascii_lowercase().ends_with(".app")
+    } else {
+        matches!(extension, "exe" | "ico")
+    }
+}
+
 /// The icon for a hit, or a plain drawing of one while there is none.
 fn icon(ui: &Ui, art: &mut Art, told: &Told, rect: Rect, networks: &[Vec<u8>]) {
     // Shortcuts are left to the system's plain icon: theirs may point anywhere.
-    let own = matches!(told.extension.as_str(), "exe" | "ico") && !far(told, networks);
+    let mac = cfg!(target_os = "macos");
+    let own = carries_own_icon(&told.name, &told.extension, told.is_folder(), mac)
+        && !far(told, networks);
     let mut texture = None;
     if own && let Some(path) = open::system_path(&told.hit.path) {
         texture = art.picture(&Want::Own(path));
@@ -492,4 +504,22 @@ fn two_lines(ui: &Ui, rect: Rect, name: &str) {
     job.halign = egui::Align::Center;
     let galley = ui.painter().layout_job(job);
     ui.painter_at(rect).galley(pos2(rect.center().x, rect.top()), galley, CREAM);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::carries_own_icon;
+
+    #[test]
+    fn programs_and_mac_apps_show_the_icon_they_carry() {
+        assert!(carries_own_icon("setup.exe", "exe", false, false));
+        assert!(carries_own_icon("mark.ico", "ico", false, false));
+        assert!(carries_own_icon("Paint.app", "", true, true));
+        assert!(carries_own_icon("Paint.APP", "", true, true));
+        // Only a Mac has such bundles, and a plain file or folder is not one.
+        assert!(!carries_own_icon("Paint.app", "", true, false));
+        assert!(!carries_own_icon("Paint.app", "app", false, true));
+        assert!(!carries_own_icon("Films", "", true, true));
+        assert!(!carries_own_icon("a.mov", "mov", false, true));
+    }
 }
