@@ -4,8 +4,8 @@ Drabscan is a file scanner that shows drive status in a visually intuitive and
 easily navigable way, including NAS drives if selected, alongside a file index
 that can help manage those files.
 
-> **Not here yet:** installers and ready-made downloads, so for now you build it
-> yourself.
+> **Not here yet:** ready-made downloads, and installers for macOS and Linux, so
+> for now you build it yourself.
 
 It shows what is using your disk space by codec, project and age, on Windows,
 macOS and Linux. It is made with video projects on a NAS or network share in mind.
@@ -106,6 +106,20 @@ Scan again whenever you like. A second scan opens only the media files whose
 size or date changed. If a scan is stopped while it reads codecs, the next one
 carries on from the last save. It saves about every 15 seconds.
 
+## Windows installer
+
+With [Inno Setup](https://jrsoftware.org/isdl.php) installed, this builds
+`dist\drabscan-setup-<version>.exe`:
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+```
+
+It installs for you only, with no administrator prompt, adds drabscan to the Start menu, and
+uninstalls from Settings > Apps. The installer is not signed, so Windows may show "Windows
+protected your PC": choose More info, then Run anyway. `scripts\test-installer.ps1` installs a
+test copy and removes it again.
+
 ## Check installed apps (Windows)
 
 A separate script, so it never waits on a scan. It lists installed apps with size, install date and
@@ -150,9 +164,11 @@ starts, so the two stay near 2 MB.
 
 ## Remove it
 
-There is no uninstaller yet, because there is no installer. drabscan adds only
-the program and one data folder to your computer, so removing those two removes
-everything. Your own files are not affected.
+If you used the Windows installer, uninstall drabscan from Settings > Apps. It asks whether to
+delete the saved scans and the log too, and keeps them unless you say yes.
+
+If you built it yourself, drabscan adds only the program and one data folder to your computer,
+so removing those two removes everything. Your own files are not affected.
 
 1. Delete the program, and the `drabscan` folder you built it in.
 2. Delete the data folder, which holds the saved scans and the log:

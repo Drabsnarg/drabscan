@@ -56,8 +56,11 @@ licence notices of the libraries and of the fonts built into the window.
 Next: a review by a fresh session; then the Windows installer, which needs Inno
 Setup on the build PC.
 
-**Open question for CJ:** may Inno Setup be downloaded from jrsoftware.org and
-installed? Until a yes, there is no Windows installer.
+**Windows installer (branch `claude/drabscan-installer`):** `scripts/build-installer.ps1` builds
+`dist/drabscan-setup-<version>.exe` with Inno Setup 7.1.1. `scripts/test-installer.ps1` installs a
+test copy, runs it and uninstalls it, and passed in PowerShell 5.1 and 7 on one Windows PC. It is not
+signed. Not tried by hand: the setup screens, the delete-my-scans question and an all-users install.
+The test is not part of `scripts/test.ps1` or CI, since it needs Inno Setup.
 
 **App check, first version (branch `claude/drabscan-apps`):** `scripts/check-apps.ps1` reports
 installed apps, startup entries and desktop items, and changes nothing. `scripts/test-apps.ps1`
