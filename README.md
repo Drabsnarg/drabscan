@@ -5,7 +5,7 @@ easily navigable way, including NAS drives if selected, alongside a file index
 that can help manage those files.
 
 > **Not here yet:** an installer for Linux, so there you build it yourself. The
-> Mac download is new and has not yet been tried on a real Mac.
+> Mac download is new and has had only a short first try on a real Mac.
 
 It shows what is using your disk space by codec, project and age, on Windows,
 macOS and Linux. It is made with video projects on a NAS or network share in mind.

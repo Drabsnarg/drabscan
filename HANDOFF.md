@@ -178,3 +178,8 @@ on Windows. The Mac now asks AppKit for them, and apps show their own in Find an
 Type-checked and linted for `x86_64-apple-darwin` from Windows, and `scripts/test.ps1` passed in
 PowerShell 5.1 and 7. The test that draws real icons runs only on a Mac and has not run yet. Not
 reviewed by a second session. No thumbnails on a Mac yet. App removal on a Mac is still not tried.
+
+## 0.4.1
+
+The version that carries the Mac icon change above. The README now says the Mac download has had a short
+first try on a real Mac. The icon change has not been looked at on a real Mac.
