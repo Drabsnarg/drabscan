@@ -183,3 +183,11 @@ reviewed by a second session. No thumbnails on a Mac yet. App removal on a Mac i
 
 The version that carries the Mac icon change above. The README now says the Mac download has had a short
 first try on a real Mac. The icon change has not been looked at on a real Mac.
+
+## Mac online-only files (branch `claude/drabscan-icloud`, after 0.4.1)
+
+The window on a Mac now checks the same flag as the scan (`SF_DATALESS`) before it reads a file for the
+text preview or asks for a file's own icon, so an iCloud-only file should no longer be downloaded by
+looking at it. `scripts/test.ps1` passed in PowerShell 5.1 and 7, and clippy was clean for Windows and
+`x86_64-apple-darwin`. The Mac-only test has not run, the download itself has not been tried on a Mac,
+and no second session has reviewed it. Not pushed.
