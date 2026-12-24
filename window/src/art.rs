@@ -2,9 +2,10 @@
 //! own so that a slow drive never holds up the window. Files are only ever read,
 //! never run, and one stored online only is left alone.
 
+use drabscan::volumes::Volumes;
 use eframe::egui;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -13,12 +14,14 @@ use std::sync::{Arc, Condvar, Mutex};
 pub enum Want {
     /// The system's icon for a kind of file. Nothing on any drive is read.
     Kind { extension: String, folder: bool },
+    // These read the file. On a network drive that is done only for a file the
+    // person clicked, which the last field of the other two says.
     /// The icon a program or shortcut carries in itself.
     Own(PathBuf),
     /// A small picture of what a file holds, `side` pixels wide at most.
-    Picture(PathBuf, u32),
+    Picture(PathBuf, u32, bool),
     /// The first lines of a text file.
-    Text(PathBuf),
+    Text(PathBuf, bool),
 }
 
 pub struct Pixels {
@@ -135,12 +138,9 @@ fn work(queue: &Queue, send: &Sender<(Want, Got)>, ctx: &egui::Context) {
                 }
             }
         };
-        let got = match &want {
-            Want::Kind { extension, folder } => Got::Picture(system::kind(extension, *folder)),
-            Want::Own(path) => Got::Picture(system::own(path)),
-            Want::Picture(path, side) => Got::Picture(system::picture(path, *side)),
-            Want::Text(path) => Got::Text(beginning(path)),
-        };
+        // The drives as they are now: a share may have taken the place of a
+        // folder or a drive letter since it was scanned.
+        let got = fetch(&want, || Volumes::current().ok());
         if send.send((want, got)).is_err() {
             return;
         }
@@ -148,8 +148,26 @@ fn work(queue: &Queue, send: &Sender<(Want, Got)>, ctx: &egui::Context) {
     }
 }
 
+/// Nothing is fetched from a network drive unless it was asked for. Without a
+/// list of the drives, any of them might be one.
+fn fetch(want: &Want, volumes: impl Fn() -> Option<Volumes>) -> Got {
+    let near = |path: &Path| volumes().is_some_and(|v| !v.leads_to_network(path));
+    match want {
+        Want::Kind { extension, folder } => Got::Picture(system::kind(extension, *folder)),
+        Want::Own(path) => Got::Picture(near(path).then(|| system::own(path)).flatten()),
+        Want::Picture(path, side, asked) => {
+            let may = *asked || near(path);
+            Got::Picture(may.then(|| system::picture(path, *side)).flatten())
+        }
+        Want::Text(path, asked) => {
+            let may = *asked || near(path);
+            Got::Text(may.then(|| beginning(path)).flatten())
+        }
+    }
+}
+
 /// The first part of a file, if it reads as text.
-fn beginning(path: &std::path::Path) -> Option<String> {
+fn beginning(path: &Path) -> Option<String> {
     use std::io::Read;
     if system::online_only(path) || !std::fs::metadata(path).ok()?.is_file() {
         return None;
@@ -487,5 +505,30 @@ mod dataless_tests {
         assert!(super::dataless(0x4000_0020));
         assert!(!super::dataless(0));
         assert!(!super::dataless(0x20));
+    }
+}
+
+#[cfg(test)]
+mod share_tests {
+    #[test]
+    fn a_file_on_a_share_is_read_only_when_it_was_asked_for() {
+        use super::{Got, Want, fetch};
+        use drabscan::volumes::{Drive, Kind, Volumes};
+        let keep = tempfile::tempdir().unwrap();
+        let file = keep.path().join("a.txt");
+        std::fs::write(&file, "made up").unwrap();
+        let read = |kind: Option<Kind>, asked| {
+            let drive = |kind| Drive { path: keep.path().into(), kind, source: String::new() };
+            let volumes = || kind.map(|kind| Volumes { drives: vec![drive(kind)] });
+            match fetch(&Want::Text(file.clone(), asked), volumes) {
+                Got::Text(text) => text.is_some(),
+                Got::Picture(_) => unreachable!(),
+            }
+        };
+        assert!(read(Some(Kind::Local), false));
+        // As when a share is mounted over a folder that was scanned before.
+        assert!(!read(Some(Kind::Network), false));
+        assert!(read(Some(Kind::Network), true));
+        assert!(!read(None, false), "nobody knows which drives there are");
     }
 }

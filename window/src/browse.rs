@@ -9,7 +9,7 @@ use crate::theme::{self, CARD, CREAM, DIM, FOAM, LAMP, LINE, MURK};
 use drabscan::clock as when;
 use drabscan::search::{Hit, Order};
 use drabscan::text::{number, printable, size};
-use drabscan::volumes::is_inside;
+use drabscan::volumes::{Volumes, is_inside};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Key, Modifiers, Rect, Response, RichText, Role,
     Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
@@ -69,8 +69,17 @@ impl<'a> Told<'a> {
     }
 }
 
-fn far(told: &Told, networks: &[Vec<u8>]) -> bool {
-    networks.iter().any(|root| is_inside(&told.hit.path, root))
+/// What was a network drive when scanned, and what is one now.
+struct Networks {
+    roots: Vec<Vec<u8>>,
+    volumes: Volumes,
+}
+
+/// Whether an item is on a network drive, as far as the window knows. The
+/// thread that reads asks the system once more.
+fn far(told: &Told, networks: &Networks) -> bool {
+    networks.roots.iter().any(|root| is_inside(&told.hit.path, root))
+        || open::system_path(&told.hit.path).is_some_and(|p| networks.volumes.is_network(&p))
 }
 
 /// Whether the item has an icon of its own rather than the one for its kind.
@@ -84,7 +93,7 @@ fn carries_own_icon(name: &str, extension: &str, folder: bool, mac: bool) -> boo
 }
 
 /// The icon for a hit, or a plain drawing of one while there is none.
-fn icon(ui: &Ui, art: &mut Art, told: &Told, rect: Rect, networks: &[Vec<u8>]) {
+fn icon(ui: &Ui, art: &mut Art, told: &Told, rect: Rect, networks: &Networks) {
     // Shortcuts are left to the system's plain icon: theirs may point anywhere.
     let mac = cfg!(target_os = "macos");
     let own = carries_own_icon(&told.name, &told.extension, told.is_folder(), mac)
@@ -508,15 +517,17 @@ impl App {
             });
     }
 
-    /// The drives that were network drives when scanned.
-    fn networks(&self) -> Vec<Vec<u8>> {
+    fn networks(&self) -> Networks {
         let scans = self.data.iter().flat_map(|d| d.scans.iter());
-        scans.filter(|s| s.network).map(|s| s.root.clone()).collect()
+        let roots = scans.filter(|s| s.network).map(|s| s.root.clone()).collect();
+        let volumes = self.data.as_ref().map(|d| d.volumes.clone()).unwrap_or_default();
+        Networks { roots, volumes }
     }
 
     fn preview(&mut self, ui: &mut Ui, hit: &Hit, actions: &mut Vec<Action>) {
         let told = Told::of(hit);
         let networks = self.networks();
+        let clicked = self.moved.is_none();
         let read = self.may_read(ui, far(&told, &networks));
         egui::ScrollArea::vertical().id_salt("preview scroll").auto_shrink(false).show(ui, |ui| {
             let width = ui.available_width();
@@ -526,7 +537,7 @@ impl App {
             // Choosing a file is asking to see it, so a network drive is read too.
             let picture = open::system_path(&hit.path)
                 .filter(|_| read && !told.is_folder() && has(PICTURES, &told.extension))
-                .and_then(|path| self.art.picture(&Want::Picture(path, 640)));
+                .and_then(|path| self.art.picture(&Want::Picture(path, 640, clicked)));
             match picture {
                 Some(texture) => fitted(ui, &texture, rect.shrink(6.0)),
                 None => {
@@ -571,7 +582,7 @@ impl App {
                 && !told.is_folder()
                 && has(TEXT, &told.extension)
                 && let Some(path) = open::system_path(&hit.path)
-                && let Some(start) = self.art.text(&Want::Text(path))
+                && let Some(start) = self.art.text(&Want::Text(path, clicked))
             {
                 ui.separator();
                 let start: String = start.lines().take(60).collect::<Vec<_>>().join("\n");
@@ -586,13 +597,13 @@ fn has(list: &str, extension: &str) -> bool {
 }
 
 /// A picture of the file where there is one to be had quickly, else its icon.
-fn thumbnail(ui: &Ui, art: &mut Art, told: &Told, rect: Rect, networks: &[Vec<u8>]) {
+fn thumbnail(ui: &Ui, art: &mut Art, told: &Told, rect: Rect, networks: &Networks) {
     // A grid would read hundreds of files, which a network drive is spared.
     if !far(told, networks)
         && !told.is_folder()
         && has(PICTURES, &told.extension)
         && let Some(path) = open::system_path(&told.hit.path)
-        && let Some(texture) = art.picture(&Want::Picture(path, 144))
+        && let Some(texture) = art.picture(&Want::Picture(path, 144, false))
     {
         fitted(ui, &texture, rect);
         return;

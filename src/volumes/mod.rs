@@ -79,6 +79,46 @@ impl Volumes {
         is_share_name(path) || self.containing(path).is_some_and(|d| d.kind == Kind::Network)
     }
 
+    /// Whether a path is on a network drive once its links are followed. Each link
+    /// is read on this computer and judged by where it says it goes, so that the
+    /// network drive is not even asked whether the path exists.
+    pub fn leads_to_network(&self, path: &Path) -> bool {
+        let mut path = std::path::absolute(path).unwrap_or(path.into());
+        // As many links as systems follow themselves.
+        for _ in 0..40 {
+            if self.is_network(&path) {
+                return true;
+            }
+            let mut from_top: Vec<_> = path.ancestors().collect();
+            from_top.reverse();
+            let mut link = None;
+            for part in from_top {
+                // A network drive can be mounted anywhere on the way.
+                if self.is_network(part) {
+                    return true;
+                }
+                if let Ok(target) = std::fs::read_link(part) {
+                    link = Some((part, target));
+                    break;
+                }
+            }
+            let Some((part, target)) = link else { return false };
+            let rest = path.strip_prefix(part).unwrap_or(Path::new(""));
+            let mut next = part.parent().unwrap_or(part).to_path_buf();
+            // Everything above the link is real, so `..` means the folder around it.
+            for step in target.components() {
+                match step {
+                    Component::ParentDir => drop(next.pop()),
+                    Component::CurDir => {}
+                    step => next.push(step),
+                }
+            }
+            // Joining nothing would add a separator, which means the target of a link.
+            path = if rest.as_os_str().is_empty() { next } else { next.join(rest) };
+        }
+        false
+    }
+
     /// The drives mounted somewhere below `root`, not counting the one holding it.
     pub fn below(&self, root: &Path) -> Vec<&Drive> {
         let root = path_key(root);
@@ -206,6 +246,36 @@ mod tests {
 
     fn drive(path: &str, kind: Kind) -> Drive {
         Drive { path: path.into(), kind, source: String::new() }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_into_a_share_is_known_without_asking_the_share() {
+        let keep = tempfile::tempdir().unwrap();
+        let top = keep.path().canonicalize().unwrap();
+        let link = |to: &str, name: &str| std::os::unix::fs::symlink(to, top.join(name)).unwrap();
+        std::fs::create_dir(top.join("real")).unwrap();
+        // None of what is on the share exists, so any answer comes from names.
+        link(top.join("share/films").to_str().unwrap(), "direct");
+        link("../share/films", "real/relative");
+        link("direct", "twice");
+        link("real", "local");
+        link("loop", "loop");
+        let drive =
+            |path: &std::path::Path, kind| Drive { path: path.into(), kind, source: "".into() };
+        let volumes = Volumes {
+            drives: vec![
+                drive("/".as_ref(), Kind::Local),
+                drive(&top.join("share"), Kind::Network),
+            ],
+        };
+        let leads = |name: &str| volumes.leads_to_network(&top.join(name));
+        for name in ["share", "direct/a", "real/relative", "twice", "twice/b", "local/relative/c"] {
+            assert!(leads(name), "{name}");
+        }
+        for name in ["real", "local", "loop", "missing/a"] {
+            assert!(!leads(name), "{name}");
+        }
     }
 
     #[test]

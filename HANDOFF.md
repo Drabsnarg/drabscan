@@ -29,7 +29,10 @@ A fresh session reviewed ca1f0ba and found five faults, all fixed with a test ea
 through a local link was read by the local drive's Refresh button; Stop left a waiting scan in line; the
 arrow keys opened files on a share for the preview; a refresh with a disk unplugged dropped that disk's
 files; and a search typed during a reload kept old results. Links are now followed by name, so that a
-refresh does not even ask a share whether a path exists (`leads_to_network` in `src/job.rs`).
+refresh does not even ask a share whether a path exists (`Volumes::leads_to_network`). The recheck found
+that a share mounted over a folder scanned earlier was still read for previews and thumbnails, in 1.0.0
+too. The thread that reads files now asks the system which drives are network drives before each one
+(`fetch` in `window/src/art.rs`), and only a clicked file passes.
 
 Worth a close look in the review:
 

@@ -29,6 +29,8 @@ pub struct Data {
     pub projects: Vec<Row>,
     pub ages: Vec<Row>,
     pub drives: Vec<DriveRow>,
+    /// The drives as they were when this was read.
+    pub volumes: Volumes,
     /// Scans of places that are on none of those drives.
     pub elsewhere: Vec<Elsewhere>,
     /// Folders that may be brought up to date without being asked for.
@@ -147,6 +149,7 @@ fn read(store: &Store) -> Data {
         unread,
         problems,
         scans: scans.clone(),
+        volumes,
     }
 }
 
