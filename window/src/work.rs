@@ -2,6 +2,7 @@
 //! answering while a drive is slow to.
 
 use crate::apps::{Apps, Control, InstalledApp, Outcome, Step, batch};
+use crate::update::{Releases, Version};
 use drabscan::index::{Index, NO_DATE, Store};
 use drabscan::job::{self, DriveRow, Event, Request};
 use drabscan::log::Log;
@@ -76,6 +77,7 @@ pub enum Message {
     Uninstalling(String),
     Uninstalled(String, Outcome),
     BatchEnded,
+    Newest(Result<Version, String>),
 }
 
 /// Sends an answer back and asks the window to draw again.
@@ -165,6 +167,10 @@ pub fn find(scans: Arc<Vec<Index>>, criteria: Criteria, back: Back) {
         let (Top { total, hits }, problem) = matches(&scans, &criteria, SHOWN);
         back.send(Message::Found(Box::new(Found { criteria, problem, total, hits })));
     });
+}
+
+pub fn newest(releases: Arc<dyn Releases>, back: Back) {
+    std::thread::spawn(move || back.send(Message::Newest(releases.newest())));
 }
 
 pub fn read_apps(apps: Arc<dyn Apps>, back: Back) {

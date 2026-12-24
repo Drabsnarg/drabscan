@@ -79,7 +79,7 @@ Architecture: amd64
 Maintainer: Drabsnarg <129445700+Drabsnarg@users.noreply.github.com>
 Installed-Size: $size
 Depends: libc6 (>= $libc), libgcc-s1, libegl1, libgl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1
-Recommends: xdg-desktop-portal, xdg-utils
+Recommends: curl, xdg-desktop-portal, xdg-utils
 Section: utils
 Priority: optional
 Homepage: https://github.com/Drabsnarg/drabscan

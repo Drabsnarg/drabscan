@@ -256,11 +256,20 @@ pub struct Looks {
     pub preview: bool,
     /// Whether opening the window rescans the drives of this computer.
     pub refresh: bool,
+    /// Whether opening the window asks GitHub for a newer version.
+    pub updates: bool,
 }
 
 impl Default for Looks {
     fn default() -> Looks {
-        Looks { shape: Shape::default(), density: Density::default(), preview: true, refresh: true }
+        Looks {
+            shape: Shape::default(),
+            density: Density::default(),
+            preview: true,
+            refresh: true,
+            // Nothing goes on the internet until it is asked for.
+            updates: false,
+        }
     }
 }
 
@@ -282,6 +291,9 @@ pub fn load_looks(folder: &Path) -> Looks {
         if word == "no-refresh" {
             looks.refresh = false;
         }
+        if word == "updates" {
+            looks.updates = true;
+        }
     }
     looks
 }
@@ -292,7 +304,9 @@ pub fn store_looks(folder: &Path, looks: Looks) -> io::Result<()> {
     let density = DENSITIES.iter().find(|d| d.0 == looks.density).map_or("", |d| d.1);
     let preview = if looks.preview { "preview" } else { "no-preview" };
     let refresh = if looks.refresh { "refresh" } else { "no-refresh" };
-    std::fs::write(folder.join(LOOKS), format!("{shape} {density} {preview} {refresh}\n"))
+    let updates = if looks.updates { "updates" } else { "no-updates" };
+    let words = format!("{shape} {density} {preview} {refresh} {updates}\n");
+    std::fs::write(folder.join(LOOKS), words)
 }
 
 #[cfg(test)]
@@ -308,6 +322,20 @@ mod tests {
         saved.narrow.changed_from = "2025-01".into();
         saved.narrow.changed_to = "2025-06-30".into();
         assert_eq!(read(&write(&saved)), Some(saved));
+    }
+
+    #[test]
+    fn looking_for_updates_is_off_until_it_is_chosen() {
+        let keep = tempfile::tempdir().unwrap();
+        assert!(!load_looks(keep.path()).updates);
+        // As 1.1.0 wrote it.
+        std::fs::write(keep.path().join(LOOKS), "details medium preview refresh\n").unwrap();
+        assert!(!load_looks(keep.path()).updates);
+        for updates in [true, false] {
+            let looks = Looks { updates, ..Looks::default() };
+            store_looks(keep.path(), looks).unwrap();
+            assert!(load_looks(keep.path()) == looks);
+        }
     }
 
     #[test]

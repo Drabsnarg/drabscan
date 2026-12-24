@@ -7,6 +7,7 @@ use crate::browse::search_box;
 use crate::ring::{self, Geometry, LEVELS};
 use crate::saved::{self, KINDS, Looks, Narrow, Saved};
 use crate::theme::{self, CREAM as PAPER, DIM, FOAM, PANEL, SHOAL};
+use crate::update::{GitHub, Releases, Version};
 use crate::work::{self, Back, Criteria, Data, Export, Found, Message, Scan};
 use crate::{icon, open, scanfx};
 use drabscan::index::Store;
@@ -17,6 +18,7 @@ use drabscan::scan::Progress;
 use drabscan::search::Order;
 use drabscan::text::{self, count, number, printable, size};
 use drabscan::volumes::{Room, path_key};
+use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::{
     self, Align, Color32, FontId, Key, Layout, Modifiers, PopupCloseBehavior, Rect, RichText, Role,
     Sense, TextStyle, Ui, WidgetInfo, pos2, vec2,
@@ -119,6 +121,8 @@ pub(crate) enum Action {
     Choose(Vec<u8>),
     Order(Order),
     Up,
+    CheckUpdates,
+    ShowUpdate(Version),
 }
 
 /// The scan that opening the window starts by itself, of drives of this
@@ -134,10 +138,29 @@ enum Refresh {
     Done,
 }
 
+/// What is known about newer versions of drabscan.
+#[derive(Default)]
+struct Updates {
+    checking: bool,
+    newest: Option<Result<Version, String>>,
+    /// Whether the offer was put away until the next opening.
+    put_away: bool,
+}
+
+impl Updates {
+    /// The version to offer.
+    fn newer(&self) -> Option<Version> {
+        let newest = self.newest.as_ref()?.as_ref().ok()?;
+        (*newest > Version::here()).then_some(*newest)
+    }
+}
+
 pub struct App {
     pub(crate) store: Store,
     pub(crate) back: Back,
     pub(crate) system: Arc<dyn Apps>,
+    releases: Arc<dyn Releases>,
+    updates: Updates,
     pub(crate) apps: AppsView,
     view: View,
     narrow: Narrow,
@@ -205,6 +228,16 @@ impl App {
 
     /// With the apps read from somewhere else, so that tests uninstall nothing real.
     pub fn with_apps(ctx: egui::Context, store: Store, system: Arc<dyn Apps>) -> App {
+        App::with(ctx, store, system, Arc::new(GitHub))
+    }
+
+    /// With the releases read from somewhere else too.
+    pub fn with(
+        ctx: egui::Context,
+        store: Store,
+        system: Arc<dyn Apps>,
+        releases: Arc<dyn Releases>,
+    ) -> App {
         theme::apply(&ctx);
         let art = Art::new(ctx.clone());
         let (back, inbox) = work::channel(ctx);
@@ -213,6 +246,8 @@ impl App {
             store,
             back,
             system,
+            releases,
+            updates: Updates::default(),
             apps: AppsView::default(),
             view: View::Split,
             narrow: Narrow::default(),
@@ -256,6 +291,9 @@ impl App {
             saving: false,
         };
         app.reload();
+        if app.looks.updates {
+            app.check_updates();
+        }
         app
     }
 
@@ -267,7 +305,17 @@ impl App {
             || self.saving
             || self.scanning()
             || self.refreshing()
+            || self.updates.checking
             || apps
+    }
+
+    /// Asks GitHub which version is the newest. Runs when the window opens only
+    /// if the person ticked that, and otherwise only on a click.
+    fn check_updates(&mut self) {
+        if !self.updates.checking {
+            self.updates = Updates { checking: true, ..Updates::default() };
+            work::newest(self.releases.clone(), self.back.clone());
+        }
     }
 
     /// Whether a scan that was asked for is running.
@@ -514,6 +562,10 @@ impl App {
                     self.apps.running = None;
                     self.apps.loading = true;
                 }
+                Message::Newest(newest) => {
+                    self.updates.checking = false;
+                    self.updates.newest = Some(newest);
+                }
                 Message::Saved(result) => {
                     self.saving = false;
                     self.messages.push(match result {
@@ -752,22 +804,65 @@ impl App {
                 actions.push(Action::ChooseFolder);
             }
             ui.toggle_value(&mut self.drives_open, "Drives");
+            // A click inside must leave it open, for the answer to be seen.
+            let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+            MenuButton::new("Updates").config(config).ui(ui, |ui| self.updates_menu(ui, actions));
             if let Some(data) = &self.data
                 && !data.scans.is_empty()
             {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let files = count(data.map.files(0), "file");
                     let words = format!("{} in {files}", size(data.map.size(0)));
-                    ui.label(RichText::new(words).monospace().color(DIM));
+                    // Cut short in a narrow window, and never over the buttons.
+                    let words = RichText::new(words).monospace().color(DIM);
+                    ui.add(egui::Label::new(words).truncate());
                     // Of several scans, the one that is most out of date.
                     if let Some(oldest) = data.scans.iter().map(|s| s.scanned_at).min() {
                         let what = if data.scans.len() == 1 { "scanned" } else { "oldest scan" };
                         let words = format!("{what} {}  · ", text::age(text::now(), oldest));
-                        ui.label(RichText::new(words).color(DIM).small());
+                        let words = RichText::new(words).color(DIM).small();
+                        ui.add(egui::Label::new(words).truncate());
                     }
                 });
             }
         });
+    }
+
+    fn updates_menu(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        ui.set_width(330.0);
+        let here = Version::here();
+        let words = match &self.updates.newest {
+            _ if self.updates.checking => "Asking GitHub…".into(),
+            None => format!("You have {here}."),
+            Some(Err(e)) => format!("You have {here}. Could not check for a newer one: {e}."),
+            Some(Ok(_)) => match self.updates.newer() {
+                Some(newer) => format!("You have {here}, and {newer} can be downloaded."),
+                None => format!("You have {here}, the newest."),
+            },
+        };
+        ui.add(egui::Label::new(words).wrap());
+        ui.horizontal(|ui| {
+            // A menu draws its buttons as plain words otherwise.
+            let button = |words| egui::Button::new(words).fill(theme::MURK);
+            if ui.add_enabled(!self.updates.checking, button("Check now")).clicked() {
+                actions.push(Action::CheckUpdates);
+            }
+            if let Some(newer) = self.updates.newer()
+                && ui.add(button("See the new version")).clicked()
+            {
+                actions.push(Action::ShowUpdate(newer));
+            }
+        });
+        let words = "Check for updates when drabscan opens";
+        if ui.checkbox(&mut self.looks.updates, words).changed() {
+            self.keep_looks();
+            if self.looks.updates {
+                actions.push(Action::CheckUpdates);
+            }
+        }
+        let promise = "A check asks GitHub for the newest version number and sends nothing about \
+                       you or your files. drabscan never installs an update by itself.";
+        ui.add(egui::Label::new(RichText::new(promise).color(DIM).small()).wrap());
     }
 
     fn footer(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -781,6 +876,18 @@ impl App {
                 ui.label(RichText::new(words).color(DIM));
                 if ui.small_button("Stop").clicked() {
                     actions.push(Action::Cancel);
+                }
+            });
+        }
+        if let Some(newer) = self.updates.newer().filter(|_| !self.updates.put_away) {
+            ui.horizontal(|ui| {
+                let words = format!("drabscan {newer} is out. You have {}.", Version::here());
+                ui.label(RichText::new(words).color(theme::LAMP));
+                if ui.button("Open the download page").clicked() {
+                    actions.push(Action::ShowUpdate(newer));
+                }
+                if ui.button("Not now").clicked() {
+                    self.updates.put_away = true;
                 }
             });
         }
@@ -1275,6 +1382,13 @@ impl App {
                 if at < self.saved.len() {
                     self.saved.remove(at);
                     self.keep_saved();
+                }
+            }
+            Action::CheckUpdates => self.check_updates(),
+            Action::ShowUpdate(version) => {
+                if let Err(e) = self.releases.show(version) {
+                    let page = version.page();
+                    self.messages.push(format!("Could not open the browser: {e}. See {page}"));
                 }
             }
             Action::ReadApps => self.read_apps(),
