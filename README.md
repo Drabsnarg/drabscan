@@ -233,6 +233,9 @@ Open Font License. Their licences are in `window/assets/fonts`.
 
 ## Known limits
 
+- When a folder inside an older scan is scanned again by itself, a file with a name in
+  that folder and another name outside it counts twice. Scanning the outer folder again
+  puts that right. A single folder's size leaves out files counted under a name elsewhere.
 - Copies that share their contents on the disk, as a Mac makes them, count in full
   for each. So do Windows' own files where Windows keeps them compressed.
 - Rare codecs show up as `Unlisted codec "xxxx"` or "codec not recognized". They

@@ -24,11 +24,16 @@ What changed since 0.4.2:
 Worth a close look in the review:
 
 - `src/room.rs` on Windows: the unsafe directory read, and that nothing in it can recall an online file.
-- A local scan on Windows now lists each folder twice, once for the file numbers. The cost has not been
-  measured on a large drive.
+- A local scan on Windows now lists each folder twice, once for the file numbers, and holds about 24
+  bytes a file for them until the listing ends. Neither cost has been measured on a large drive.
 - `installer/mac/uninstall.sh` runs as root and removes three fixed paths.
 - Reading one folder of a scan can show less than the folder holds, when a hard link in it is counted
   under a name elsewhere. Scanning a folder inside an older scan again can count such a file twice.
+
+A fresh session reviewed c03d0c5 on 2026-12-24 and found no safety problem on Windows or Linux. Its one
+medium point was that the Mac package would have changed the owner of `/usr/local/bin`; the command is now
+inside the app, linked by `installer/mac/scripts/postinstall`, and the package test compares owners. A
+program that an uninstall command names without its folder is run only if it is Windows' own.
 
 Not tried by hand, by anyone:
 

@@ -4,6 +4,6 @@ It puts three things on this Mac:
 
   drabscan, in Applications
   Uninstall drabscan, in Applications
-  the drabscan command for Terminal, in /usr/local/bin
+  a link in /usr/local/bin, so that Terminal finds the drabscan command
 
 Installing a newer version over an older one keeps your saved scans.

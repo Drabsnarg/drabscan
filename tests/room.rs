@@ -95,6 +95,21 @@ fn a_mostly_empty_file_counts_for_what_it_takes() {
     assert_eq!(Index::load(&saved).unwrap(), index);
 }
 
+/// Windows takes paths this long only when they are written a certain way.
+#[test]
+fn a_mostly_empty_file_far_down_counts_the_same() {
+    let (_keep, root) = folder();
+    hollow(&root.join("disk.img"));
+    let deep = (0..6).fold(root.join("in"), |path, _| path.join("a long folder name".repeat(3)));
+    let deep = deep.join("end");
+    fs::create_dir_all(&deep).unwrap();
+    fs::rename(root.join("disk.img"), deep.join("disk.img")).unwrap();
+    assert!(deep.as_os_str().len() > 300);
+    let index = plain(&root);
+    assert_eq!((index.files.len(), index.unread.len()), (1, 0));
+    assert!(index.total_size() < LONG / 10, "{}", index.total_size());
+}
+
 /// What a server says about room and links is not dependable: some say 0.
 #[test]
 fn on_a_network_drive_a_file_counts_at_its_full_length() {

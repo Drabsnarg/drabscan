@@ -210,6 +210,26 @@ fn an_uninstaller_named_without_its_folder_is_windows_own() {
 
 #[cfg(windows)]
 #[test]
+fn an_uninstaller_that_does_not_say_where_it_is_is_not_looked_for() {
+    use drabscan_window::apps::System;
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+
+    let root = format!(r"Software\drabscan-test-lost-{}", std::process::id());
+    let user = RegKey::predef(HKEY_CURRENT_USER);
+    let (entry, _) = user.create_subkey(format!(r"{root}\paint")).unwrap();
+    entry.set_value("DisplayName", &"Paint Demo").unwrap();
+    entry.set_value("UninstallString", &"made-up-remover.exe /S").unwrap();
+    let system = System::under(&root);
+    let (apps, _) = system.list();
+    let result = apps.first().map(|app| system.uninstall(app));
+    user.delete_subkey_all(&root).unwrap();
+    let said = result.unwrap().unwrap_err();
+    assert!(said.contains("does not say where made-up-remover.exe is"), "{said}");
+}
+
+#[cfg(windows)]
+#[test]
 fn an_entry_that_changed_since_it_was_listed_is_not_run() {
     use drabscan_window::apps::{Control, Outcome, Step, System, batch};
     use winreg::RegKey;

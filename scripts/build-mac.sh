@@ -33,7 +33,7 @@ stage="$work/root"
 app="$stage/Applications/drabscan.app"
 remover="$stage/Applications/Uninstall drabscan.app"
 rm -rf "$work"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$stage/usr/local/bin"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 universal() { # <program> <where to put it>
     lipo -create -output "$2" \
@@ -41,13 +41,13 @@ universal() { # <program> <where to put it>
     lipo "$2" -verify_arch x86_64 arm64
 }
 window="$app/Contents/MacOS/drabscan-window"
-command="$stage/usr/local/bin/drabscan"
+command="$app/Contents/MacOS/drabscan"
 universal drabscan-window "$window"
 universal drabscan "$command"
 
 # The same check as for Windows, told where the home folder is.
 USERPROFILE="$HOME" pwsh -NoProfile -Command \
-    "\$ErrorActionPreference = 'Stop'; ./scripts/check-built-paths.ps1 -Path 'target/mac/root/Applications/drabscan.app/Contents/MacOS/drabscan-window', 'target/mac/root/usr/local/bin/drabscan'"
+    "\$ErrorActionPreference = 'Stop'; ./scripts/check-built-paths.ps1 -Path 'target/mac/root/Applications/drabscan.app/Contents/MacOS/drabscan-window', 'target/mac/root/Applications/drabscan.app/Contents/MacOS/drabscan'"
 
 # The notices script lists what is built for Windows. A copy of it, one folder
 # below the top like the original, lists what is built for the Mac. The copy
@@ -117,7 +117,7 @@ pkgbuild --analyze --root "$stage" "$work/components.plist"
 for at in 0 1; do
     plutil -replace "$at.BundleIsRelocatable" -bool NO "$work/components.plist"
 done
-pkgbuild --root "$stage" --component-plist "$work/components.plist" --ownership recommended \
+pkgbuild --root "$stage" --scripts installer/mac/scripts --component-plist "$work/components.plist" --ownership recommended \
     --identifier io.github.drabsnarg.drabscan --version "$version" --install-location / \
     "$work/drabscan-component.pkg"
 

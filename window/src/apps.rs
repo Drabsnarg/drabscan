@@ -388,15 +388,19 @@ mod windows {
         }
     }
 
-    /// The full path of a program that is given by its name alone, if it is
-    /// one of Windows' own.
-    fn whole(program: String) -> String {
+    /// The full path of a program that is given by its name alone, which has to
+    /// be one of Windows' own. Any other would be searched for, and what is
+    /// found first need not be the right one.
+    fn whole(program: String) -> Result<String, String> {
         if program.contains(['\\', '/', ':']) {
-            return program;
+            return Ok(program);
         }
         let named = Path::new(&program).extension().is_some();
-        let own = system(&if named { program.clone() } else { format!("{program}.exe") });
-        if Path::new(&own).is_file() { own } else { program }
+        let name = if named { program.clone() } else { format!("{program}.exe") };
+        // Some very old uninstallers are in the Windows folder itself.
+        let places = [system(&name), system(&format!(r"..\{name}"))];
+        let own = places.into_iter().find(|place| Path::new(place).is_file());
+        own.ok_or_else(|| format!("its uninstall command does not say where {program} is"))
     }
 
     /// Starts a program as a double click would, so that one needing an
@@ -491,7 +495,7 @@ mod windows {
                 How::Msi(code) => run_and_wait(&system("msiexec.exe"), &format!("/x{code}")),
                 How::Command(command) => {
                     let (program, rest) = program_of(&expand(command))?;
-                    run_and_wait(&whole(program), &rest)
+                    run_and_wait(&whole(program)?, &rest)
                 }
                 How::Store(full) => {
                     let full = package(full)?;

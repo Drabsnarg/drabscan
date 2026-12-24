@@ -2,3 +2,4 @@
 *.sh text eol=lf
 *.ps1 text eol=crlf
 tests/fixtures/* binary
+installer/mac/scripts/* text eol=lf

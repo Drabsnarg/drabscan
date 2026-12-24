@@ -9,7 +9,12 @@ command=/usr/local/bin/drabscan
 for path in "$app" "$remover" "$command"; do
     [ ! -e "$path" ] || { echo "$path is here already" >&2; exit 1; }
 done
+# The folders it installs into belong to others too, such as Homebrew.
+owners() { stat -f '%N %Su:%Sg %Lp' /Applications /usr/local /usr/local/bin; }
+before=$(owners)
 sudo installer -pkg "$1" -target /
+[ "$(owners)" = "$before" ] || { echo "folders changed: $before, now $(owners)" >&2; exit 1; }
+echo "$before"
 codesign --verify --deep --strict "$app"
 codesign --verify --deep --strict "$remover"
 "$command" --version
@@ -23,7 +28,7 @@ pgrep -x drabscan-window > /dev/null || { echo "the window did not stay open" >&
 
 sudo /bin/sh "$script"
 for path in "$app" "$remover" "$command"; do
-    [ ! -e "$path" ] || { echo "$path was left behind" >&2; exit 1; }
+    [ ! -e "$path" ] && [ ! -L "$path" ] || { echo "$path was left behind" >&2; exit 1; }
 done
 ! pgrep -x drabscan-window > /dev/null || { echo "the window is still open" >&2; exit 1; }
 ! pkgutil --pkg-info io.github.drabsnarg.drabscan > /dev/null 2>&1 ||
