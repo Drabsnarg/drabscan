@@ -20,6 +20,13 @@ automatic check. What was built:
 - On Linux the `.deb` now recommends `curl`. Without it the menu says that it is missing.
 - The scan totals in the header are cut short in a narrow window instead of running under the buttons.
 
+A fresh session reviewed 4f578db and found one fault, fixed since with a test: a second open window
+wrote its own copy of all settings and could bring back a tick that was taken away. A window now saves
+only what was changed in it (`Looks::with_changes`). That fix has not been reviewed.
+
+Known: the check does not follow a proxy that is set only in the Windows or Mac system settings, and it
+stops working for installed copies, with a message, if the repository is ever renamed.
+
 Worth a close look in the review:
 
 - That nothing reaches the internet without the click or the tick (`App::check_updates` and who calls it).

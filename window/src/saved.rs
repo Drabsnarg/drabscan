@@ -273,6 +273,23 @@ impl Default for Looks {
     }
 }
 
+impl Looks {
+    /// These settings with only what was changed since `before` put in place, so
+    /// that a window does not undo what another one has saved in the meantime.
+    pub fn with_changes(self, before: Looks, now: Looks) -> Looks {
+        fn pick<T: PartialEq>(saved: T, before: T, now: T) -> T {
+            if now == before { saved } else { now }
+        }
+        Looks {
+            shape: pick(self.shape, before.shape, now.shape),
+            density: pick(self.density, before.density, now.density),
+            preview: pick(self.preview, before.preview, now.preview),
+            refresh: pick(self.refresh, before.refresh, now.refresh),
+            updates: pick(self.updates, before.updates, now.updates),
+        }
+    }
+}
+
 const LOOKS: &str = "view.txt";
 
 pub fn load_looks(folder: &Path) -> Looks {
@@ -336,6 +353,18 @@ mod tests {
             store_looks(keep.path(), looks).unwrap();
             assert!(load_looks(keep.path()) == looks);
         }
+    }
+
+    #[test]
+    fn only_what_was_changed_here_replaces_what_is_saved() {
+        let before = Looks { updates: true, ..Looks::default() };
+        let saved = Looks { updates: false, refresh: false, ..before };
+        let now = Looks { preview: false, ..before };
+        let kept = saved.with_changes(before, now);
+        assert_eq!(kept, Looks { preview: false, ..saved });
+        // A change made here counts, whatever the file says.
+        let now = Looks { updates: false, ..before };
+        assert!(!before.with_changes(before, now).updates);
     }
 
     #[test]

@@ -217,7 +217,8 @@ computer, so look it over before you share it.
   goes on the internet for one thing, the check for updates, and only when you choose "Check
   now" or have ticked the box for it, which starts unticked. The check asks github.com for the
   number of the newest version. Like any website, GitHub sees your internet address, and that
-  the question came from drabscan. The terminal program never goes on the internet.
+  the question came from drabscan. Windows may also ask the company that issued GitHub's
+  certificate whether it is still valid. The terminal program never goes on the internet.
 - **Update itself.** The downloads are not signed, so drabscan could not tell a genuine one
   from a tampered one. It shows you the page, and you decide.
 

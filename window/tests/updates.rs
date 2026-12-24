@@ -1,7 +1,7 @@
 //! Looking for a newer version, with made-up releases and no internet.
 
 use drabscan::index::Store;
-use drabscan_window::app::App;
+use drabscan_window::app::{App, Tab};
 use drabscan_window::apps::System;
 use drabscan_window::update::{Releases, Version};
 use egui_kittest::Harness;
@@ -170,6 +170,25 @@ fn a_check_that_fails_says_why_only_where_it_was_asked() {
     assert!(window.query_by_label_contains("no answer from GitHub").is_none());
     click(&mut window, "Updates");
     window.get_by_label_contains("no answer from GitHub");
+}
+
+/// Each window has its own copy of the settings, and may only write what was
+/// changed in it.
+#[test]
+fn another_open_window_does_not_bring_a_tick_back() {
+    let s = Setup::new(Ok(newer()));
+    let mut first = s.window();
+    click(&mut first, "Updates");
+    click(&mut first, BOX);
+    let mut second = s.window();
+    click(&mut first, BOX);
+    let asked = s.asked();
+    second.state_mut().show(Tab::Find);
+    second.run_steps(2);
+    click(&mut second, "Tiles");
+    drop((first, second));
+    drop(s.window());
+    assert_eq!(s.asked(), asked);
 }
 
 /// Draws the offer at the smallest size of the window, for looking at. Needs a

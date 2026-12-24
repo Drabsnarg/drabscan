@@ -166,6 +166,8 @@ pub struct App {
     narrow: Narrow,
     pub(crate) order: Order,
     pub(crate) looks: Looks,
+    /// The same as they were last read or saved.
+    kept_looks: Looks,
     pub(crate) art: Art,
     /// The path of the item in the list that was clicked.
     pub(crate) chosen: Option<Vec<u8>>,
@@ -242,6 +244,7 @@ impl App {
         let art = Art::new(ctx.clone());
         let (back, inbox) = work::channel(ctx);
         let store_folder = store.folder.clone();
+        let looks = saved::load_looks(&store_folder);
         let mut app = App {
             store,
             back,
@@ -252,7 +255,8 @@ impl App {
             view: View::Split,
             narrow: Narrow::default(),
             order: Order::default(),
-            looks: saved::load_looks(&store_folder),
+            looks,
+            kept_looks: looks,
             art,
             chosen: None,
             bring: None,
@@ -1221,8 +1225,12 @@ impl App {
     }
 
     pub(crate) fn keep_looks(&mut self) {
-        if let Err(e) = saved::store_looks(&self.store.folder, self.looks) {
-            self.messages.push(format!("Could not keep the view: {e}"));
+        // Another window may have saved something since.
+        let saved = saved::load_looks(&self.store.folder);
+        let looks = saved.with_changes(self.kept_looks, self.looks);
+        match saved::store_looks(&self.store.folder, looks) {
+            Ok(()) => (self.looks, self.kept_looks) = (looks, looks),
+            Err(e) => self.messages.push(format!("Could not keep the view: {e}")),
         }
     }
 
