@@ -13,4 +13,5 @@ mod ring;
 mod saved;
 mod scanfx;
 mod theme;
+pub mod update;
 mod work;

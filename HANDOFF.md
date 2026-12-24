@@ -1,9 +1,46 @@
 # Handoff
 
-## Where it stands: 1.1.0, being built (2026-12-24)
+## Where it stands: 1.2.0, the check for updates (2026-12-24)
 
-Branch `claude/project-thread-g0k1xk`, made from the released 1.0.0. Not released: it needs a
-review by a fresh session first. The owner has asked for it to be published once it is done.
+Branch `claude/project-thread-o4autb`, made from `claude/drabscan-release` after 1.1.0 was published.
+Not released: it needs a review by a fresh session, then the owner's yes. The version is already set to
+1.2.0, so that the reviewed commit can be the tagged one.
+
+The owner asked for drabscan to check git for updates, offer them, and have a tick box that allows the
+automatic check. What was built:
+
+- **`window/src/update.rs`** asks `github.com/Drabsnarg/drabscan/releases/latest` where it points, with
+  the system's own `curl`, and reads the version from that address. No page is fetched and no answer is
+  parsed beyond three numbers. Drafts and pre-releases are never offered, as GitHub leaves them out.
+- **"Updates" in the header** has "Check now" and the tick, which starts off and is kept in `view.txt`.
+  With the tick, every opening asks once. A newer version is offered at the bottom of the window, with
+  "Open the download page" and "Not now". A check that fails says so only under "Updates".
+- **It does not download or install.** The downloads are unsigned, and a SHA-256 on the same release
+  page proves nothing if that page is tampered with. Doing that safely needs signing first.
+- On Linux the `.deb` now recommends `curl`. Without it the menu says that it is missing.
+- The scan totals in the header are cut short in a narrow window instead of running under the buttons.
+
+A fresh session reviewed 4f578db and found one fault, fixed since with a test: a second open window
+wrote its own copy of all settings and could bring back a tick that was taken away. A window now saves
+only what was changed in it (`Looks::with_changes`). That fix has not been reviewed.
+
+Known: the check does not follow a proxy that is set only in the Windows or Mac system settings, and it
+stops working for installed copies, with a message, if the repository is ever renamed.
+
+Worth a close look in the review:
+
+- That nothing reaches the internet without the click or the tick (`App::check_updates` and who calls it).
+- The whole question, in `question()`. Proxy settings in the environment are still followed.
+- The Windows and Mac parts (`curl.exe` by full path without a terminal window, opening the page with
+  Explorer or `open`) were linted from Linux and have not been tried by hand.
+- README: "Get it" and "What it will not do" say what the check does.
+
+Release steps are the ones under 1.0.0. The first update that anyone is offered is the one after 1.2.0,
+since 1.1.0 cannot check.
+
+## 1.1.0, released 2026-12-24
+
+Branch `claude/project-thread-g0k1xk`, made from the released 1.0.0.
 
 What changed since 1.0.0:
 

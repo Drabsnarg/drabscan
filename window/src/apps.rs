@@ -249,6 +249,9 @@ pub fn log_file(folder: PathBuf) -> PathBuf {
 pub use windows::System;
 
 #[cfg(windows)]
+pub(crate) use windows::system as windows_program;
+
+#[cfg(windows)]
 mod windows {
     use super::{Apps, How, InstalledApp, program_of};
     use std::os::windows::process::CommandExt;
@@ -378,7 +381,7 @@ mod windows {
 
     /// A program that comes with Windows, by its full path. By its name alone,
     /// one in the current folder could be started in its place.
-    fn system(name: &str) -> String {
+    pub fn system(name: &str) -> String {
         let mut folder = [0u16; 260];
         // SAFETY: the length given is that of `folder`.
         let length = unsafe { GetSystemDirectoryW(folder.as_mut_ptr(), folder.len() as u32) };

@@ -48,7 +48,10 @@ one that was built here. The files are built by this repository's own Actions.
 To let drabscan read every folder on a Mac, add it in System Settings > Privacy &
 Security > Full Disk Access.
 
-To update, run the newer download over the installed one. Your scans stay.
+To update, run the newer download over the installed one. Your scans stay. "Updates" at the
+top of the window says whether there is a newer version, once you ask it to check. Tick "Check
+for updates when drabscan opens" there to have it look by itself. It offers you the download
+page and never downloads or installs anything. Version 1.1.0 and older have no such check.
 
 ### Build it yourself
 
@@ -210,7 +213,14 @@ computer, so look it over before you share it.
   until you name one. A local scan skips any share mounted inside it and says so.
 - **Hide gaps.** Folders it could not read, and drives it left out, are named
   below the totals.
-- **Send anything anywhere.** Everything stays on your computer.
+- **Send anything about you or your files.** Everything stays on your computer. The window
+  goes on the internet for one thing, the check for updates, and only when you choose "Check
+  now" or have ticked the box for it, which starts unticked. The check asks github.com for the
+  number of the newest version. Like any website, GitHub sees your internet address, and that
+  the question came from drabscan. Windows may also ask the company that issued GitHub's
+  certificate whether it is still valid. The terminal program never goes on the internet.
+- **Update itself.** The downloads are not signed, so drabscan could not tell a genuine one
+  from a tampered one. It shows you the page, and you decide.
 
 ## Files it keeps
 

@@ -45,12 +45,34 @@ pub fn command(path: &Path, folder: bool) -> Command {
     }
 }
 
+/// Opens a page of drabscan's own in the browser.
+pub fn web_page(address: &str) -> io::Result<()> {
+    start(browser(address))
+}
+
+fn browser(address: &str) -> Command {
+    let program = if cfg!(windows) {
+        "explorer.exe"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let mut command = Command::new(program);
+    command.arg(address);
+    command
+}
+
 pub fn reveal(path: &[u8], folder: bool) -> io::Result<()> {
     let path = system_path(path)
         .ok_or_else(|| io::Error::other("this name cannot be passed to the file manager"))?;
     // Explorer given a file that has since become something else would open it.
     let folder = folder && path.is_dir();
-    let mut child = command(&path, folder).spawn()?;
+    start(command(&path, folder))
+}
+
+fn start(mut command: Command) -> io::Result<()> {
+    let mut child = command.spawn()?;
     // Collects the finished program, so that none are left behind.
     std::thread::spawn(move || child.wait());
     Ok(())
@@ -63,6 +85,13 @@ mod tests {
     fn words(command: &Command) -> String {
         let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
         format!("{} {}", command.get_program().to_string_lossy(), args.join(" "))
+    }
+
+    #[test]
+    fn a_page_goes_to_the_browser_as_it_is() {
+        let page = "https://github.com/Drabsnarg/drabscan/releases/tag/v1.2.0";
+        let browser = browser(page);
+        assert_eq!(browser.get_args().collect::<Vec<_>>(), [page]);
     }
 
     #[cfg(windows)]

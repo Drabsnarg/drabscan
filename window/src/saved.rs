@@ -256,11 +256,37 @@ pub struct Looks {
     pub preview: bool,
     /// Whether opening the window rescans the drives of this computer.
     pub refresh: bool,
+    /// Whether opening the window asks GitHub for a newer version.
+    pub updates: bool,
 }
 
 impl Default for Looks {
     fn default() -> Looks {
-        Looks { shape: Shape::default(), density: Density::default(), preview: true, refresh: true }
+        Looks {
+            shape: Shape::default(),
+            density: Density::default(),
+            preview: true,
+            refresh: true,
+            // Nothing goes on the internet until it is asked for.
+            updates: false,
+        }
+    }
+}
+
+impl Looks {
+    /// These settings with only what was changed since `before` put in place, so
+    /// that a window does not undo what another one has saved in the meantime.
+    pub fn with_changes(self, before: Looks, now: Looks) -> Looks {
+        fn pick<T: PartialEq>(saved: T, before: T, now: T) -> T {
+            if now == before { saved } else { now }
+        }
+        Looks {
+            shape: pick(self.shape, before.shape, now.shape),
+            density: pick(self.density, before.density, now.density),
+            preview: pick(self.preview, before.preview, now.preview),
+            refresh: pick(self.refresh, before.refresh, now.refresh),
+            updates: pick(self.updates, before.updates, now.updates),
+        }
     }
 }
 
@@ -282,6 +308,9 @@ pub fn load_looks(folder: &Path) -> Looks {
         if word == "no-refresh" {
             looks.refresh = false;
         }
+        if word == "updates" {
+            looks.updates = true;
+        }
     }
     looks
 }
@@ -292,7 +321,9 @@ pub fn store_looks(folder: &Path, looks: Looks) -> io::Result<()> {
     let density = DENSITIES.iter().find(|d| d.0 == looks.density).map_or("", |d| d.1);
     let preview = if looks.preview { "preview" } else { "no-preview" };
     let refresh = if looks.refresh { "refresh" } else { "no-refresh" };
-    std::fs::write(folder.join(LOOKS), format!("{shape} {density} {preview} {refresh}\n"))
+    let updates = if looks.updates { "updates" } else { "no-updates" };
+    let words = format!("{shape} {density} {preview} {refresh} {updates}\n");
+    std::fs::write(folder.join(LOOKS), words)
 }
 
 #[cfg(test)]
@@ -308,6 +339,32 @@ mod tests {
         saved.narrow.changed_from = "2025-01".into();
         saved.narrow.changed_to = "2025-06-30".into();
         assert_eq!(read(&write(&saved)), Some(saved));
+    }
+
+    #[test]
+    fn looking_for_updates_is_off_until_it_is_chosen() {
+        let keep = tempfile::tempdir().unwrap();
+        assert!(!load_looks(keep.path()).updates);
+        // As 1.1.0 wrote it.
+        std::fs::write(keep.path().join(LOOKS), "details medium preview refresh\n").unwrap();
+        assert!(!load_looks(keep.path()).updates);
+        for updates in [true, false] {
+            let looks = Looks { updates, ..Looks::default() };
+            store_looks(keep.path(), looks).unwrap();
+            assert!(load_looks(keep.path()) == looks);
+        }
+    }
+
+    #[test]
+    fn only_what_was_changed_here_replaces_what_is_saved() {
+        let before = Looks { updates: true, ..Looks::default() };
+        let saved = Looks { updates: false, refresh: false, ..before };
+        let now = Looks { preview: false, ..before };
+        let kept = saved.with_changes(before, now);
+        assert_eq!(kept, Looks { preview: false, ..saved });
+        // A change made here counts, whatever the file says.
+        let now = Looks { updates: false, ..before };
+        assert!(!before.with_changes(before, now).updates);
     }
 
     #[test]
