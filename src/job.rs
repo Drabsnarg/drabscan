@@ -10,7 +10,7 @@ use crate::volumes::{
 };
 use std::collections::HashSet;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -80,6 +80,45 @@ pub fn scan(
     result
 }
 
+/// Whether a path is on a network drive once its links are followed. Each link
+/// is read on this computer and judged by where it says it goes, so that the
+/// network drive is not even asked whether the path exists.
+fn leads_to_network(path: &Path, volumes: &Volumes) -> bool {
+    let mut path = std::path::absolute(path).unwrap_or(path.into());
+    // As many links as systems follow themselves.
+    for _ in 0..40 {
+        if volumes.is_network(&path) {
+            return true;
+        }
+        let mut from_top: Vec<_> = path.ancestors().collect();
+        from_top.reverse();
+        let mut link = None;
+        for part in from_top {
+            // A network drive can be mounted anywhere on the way.
+            if volumes.is_network(part) {
+                return true;
+            }
+            if let Ok(target) = std::fs::read_link(part) {
+                link = Some((part, target));
+                break;
+            }
+        }
+        let Some((part, target)) = link else { return false };
+        let rest = path.strip_prefix(part).unwrap_or(Path::new(""));
+        let mut next = part.parent().unwrap_or(part).to_path_buf();
+        // Everything above the link is real, so `..` means the folder around it.
+        for step in target.components() {
+            match step {
+                Component::ParentDir => drop(next.pop()),
+                Component::CurDir => {}
+                step => next.push(step),
+            }
+        }
+        path = next.join(rest);
+    }
+    false
+}
+
 fn waits(shown: &str) -> Failed {
     format!("{shown} is on a network drive, so it waits until you scan it.").into()
 }
@@ -99,7 +138,7 @@ fn attempt(
         Ok((watcher, volumes)) => (Mutex::new(watcher), volumes),
         Err(e) => return Err(format!("The system did not say which drives it has: {e}").into()),
     };
-    if request.refresh && volumes.is_network(typed) {
+    if request.refresh && leads_to_network(typed, &volumes) {
         return Err(waits(&shown));
     }
     let root = resolve(typed).map_err(|e| format!("Cannot open {shown}: {e}"))?;
@@ -139,6 +178,11 @@ fn attempt(
         if looks_like_another_disk(old, &root) {
             return Err(keeps(format!(
                 "{shown} looks like another disk than the one scanned before. The previous scan is kept."
+            )));
+        }
+        if !all_here(old, &volumes) {
+            return Err(keeps(format!(
+                "The scan of {shown} also holds a disk that is not connected now. The previous scan is kept."
             )));
         }
         typed = stored_path(&old.typed).unwrap_or(typed);
@@ -226,9 +270,22 @@ fn stored(path: &[u8]) -> PathBuf {
     PathBuf::from(&*String::from_utf8_lossy(path))
 }
 
+/// The drive a scan is of. One of a share is never taken for one of a local
+/// drive, as when a link leads to the share, or its mount folder is empty now.
 fn drive_of<'v>(index: &Index, volumes: &'v Volumes) -> Option<&'v Drive> {
-    let by_name = volumes.containing(&stored(&index.typed));
-    by_name.or(volumes.containing(&stored(&index.root)))
+    let kind = if index.network { Kind::Network } else { Kind::Local };
+    let names = [&index.typed, &index.root].into_iter();
+    names.filter_map(|name| volumes.containing(&stored(name))).find(|drive| drive.kind == kind)
+}
+
+/// Whether every drive a scan was made of is here, and is on this computer.
+fn all_here(index: &Index, volumes: &Volumes) -> bool {
+    let local = |wanted: &Vec<u8>| {
+        // A later mount hides an earlier one on the same folder.
+        let mut there = volumes.drives.iter().rev().filter(|d| path_key(&d.path) == *wanted);
+        there.next().is_some_and(|d| d.kind == Kind::Local)
+    };
+    index.drives.iter().all(local)
 }
 
 /// Every drive that holds files, from the system's own list and the saved
@@ -265,7 +322,7 @@ pub fn off_list<'i>(indexes: &'i [Index], volumes: &Volumes) -> Vec<&'i Index> {
 }
 
 /// The scanned folders that can be brought up to date without asking anyone:
-/// those on a drive of this computer, as long as it is the drive that was
+/// those on drives of this computer, as long as they are the drives that were
 /// there before. No drive is touched to find out.
 pub fn refreshable(indexes: &[Index], volumes: &Volumes) -> Vec<PathBuf> {
     let local = |index: &&Index| {
@@ -273,7 +330,9 @@ pub fn refreshable(indexes: &[Index], volumes: &Volumes) -> Vec<PathBuf> {
         let drive = volumes.containing(&root);
         !index.network
             && !volumes.is_network(&root)
-            && drive.is_some_and(|d| d.kind == Kind::Local && path_key(&d.path) == index.drives[0])
+            && drive.is_some_and(|d| index.drives.first() == Some(&path_key(&d.path)))
+            // Without one of its disks, the new scan would lose what is on it.
+            && all_here(index, volumes)
     };
     let local: Vec<_> = indexes.iter().filter(local).collect();
     let within = |inner: &Index, outer: &Index| {
@@ -326,6 +385,38 @@ pub fn readers_for(network: bool, asked: Option<usize>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::readers_for;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_into_a_share_is_known_without_asking_the_share() {
+        use super::leads_to_network;
+        use crate::volumes::{Drive, Kind, Volumes};
+        let keep = tempfile::tempdir().unwrap();
+        let top = keep.path().canonicalize().unwrap();
+        let link = |to: &str, name: &str| std::os::unix::fs::symlink(to, top.join(name)).unwrap();
+        std::fs::create_dir(top.join("real")).unwrap();
+        // None of what is on the share exists, so any answer comes from names.
+        link(top.join("share/films").to_str().unwrap(), "direct");
+        link("../share/films", "real/relative");
+        link("direct", "twice");
+        link("real", "local");
+        link("loop", "loop");
+        let drive =
+            |path: &std::path::Path, kind| Drive { path: path.into(), kind, source: "".into() };
+        let volumes = Volumes {
+            drives: vec![
+                drive("/".as_ref(), Kind::Local),
+                drive(&top.join("share"), Kind::Network),
+            ],
+        };
+        let leads = |name: &str| leads_to_network(&top.join(name), &volumes);
+        for name in ["share", "direct/a", "real/relative", "twice/b", "local/relative/c"] {
+            assert!(leads(name), "{name}");
+        }
+        for name in ["real", "local", "loop", "missing/a"] {
+            assert!(!leads(name), "{name}");
+        }
+    }
 
     #[test]
     fn a_network_drive_is_read_more_gently_unless_the_person_says_otherwise() {

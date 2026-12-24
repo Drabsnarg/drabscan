@@ -341,9 +341,13 @@ impl App {
         }
     }
 
-    /// Whether the keys have rested on the choice for a moment. Until then the
-    /// preview reads nothing, so passing over files on a share costs nothing.
-    fn rested(&self, ui: &Ui) -> bool {
+    /// Whether the preview may read the chosen file. One on a network drive is
+    /// read only after a click on it. With the keys, one on this computer is
+    /// read when they have rested on it for a moment.
+    fn may_read(&self, ui: &Ui, far: bool) -> bool {
+        if far {
+            return self.moved.is_none();
+        }
         const REST: f64 = 0.3;
         let since = self.moved.map_or(REST, |moved| ui.input(|i| i.time) - moved);
         if since < REST {
@@ -513,7 +517,7 @@ impl App {
     fn preview(&mut self, ui: &mut Ui, hit: &Hit, actions: &mut Vec<Action>) {
         let told = Told::of(hit);
         let networks = self.networks();
-        let rested = self.rested(ui);
+        let read = self.may_read(ui, far(&told, &networks));
         egui::ScrollArea::vertical().id_salt("preview scroll").auto_shrink(false).show(ui, |ui| {
             let width = ui.available_width();
             let height = if ui.available_height() > 420.0 { 220.0 } else { 120.0 };
@@ -521,7 +525,7 @@ impl App {
             ui.painter().rect_filled(rect, CornerRadius::same(8), theme::DEEP);
             // Choosing a file is asking to see it, so a network drive is read too.
             let picture = open::system_path(&hit.path)
-                .filter(|_| rested && !told.is_folder() && has(PICTURES, &told.extension))
+                .filter(|_| read && !told.is_folder() && has(PICTURES, &told.extension))
                 .and_then(|path| self.art.picture(&Want::Picture(path, 640)));
             match picture {
                 Some(texture) => fitted(ui, &texture, rect.shrink(6.0)),
@@ -559,7 +563,11 @@ impl App {
                     actions.push(Action::Copy(printable(&hit.path)));
                 }
             });
-            if rested
+            if !read && far(&told, &networks) && !told.is_folder() {
+                let words = "On a network drive. Click the file to see a preview.";
+                ui.label(RichText::new(words).color(DIM).small());
+            }
+            if read
                 && !told.is_folder()
                 && has(TEXT, &told.extension)
                 && let Some(path) = open::system_path(&hit.path)

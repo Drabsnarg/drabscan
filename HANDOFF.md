@@ -25,6 +25,12 @@ What changed since 1.0.0:
 - The tagline is under the title of the README and in the window before the first scan. The line "Here
   be large files." is under Free up space.
 
+A fresh session reviewed ca1f0ba and found five faults, all fixed with a test each: a share scanned
+through a local link was read by the local drive's Refresh button; Stop left a waiting scan in line; the
+arrow keys opened files on a share for the preview; a refresh with a disk unplugged dropped that disk's
+files; and a search typed during a reload kept old results. Links are now followed by name, so that a
+refresh does not even ask a share whether a path exists (`leads_to_network` in `src/job.rs`).
+
 Worth a close look in the review:
 
 - That nothing can reach a network drive without a click. `tests/engine.rs` and the Linux script

@@ -376,3 +376,37 @@ fn two_boxes_ask_for_the_files_changed_between_two_dates() {
     write(&mut window, "to", "tomorrow");
     window.get_by_label_contains("is not a date");
 }
+
+/// Moving past files on a share must not read them. A click asks for one.
+#[test]
+fn the_keys_never_open_a_file_on_a_share() {
+    let (keep, window) = scanned();
+    drop(window);
+    let store = Store { folder: keep.path().join("data") };
+    let mut index = store.load_all().unwrap().0.remove(0);
+    index.network = true;
+    store.save(&index).unwrap();
+    let mut window = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .build_eframe(move |cc| App::new(cc.egui_ctx.clone(), store));
+    settle(&mut window);
+    window.state_mut().set_view(View::Files);
+    key(&mut window, Modifiers::COMMAND, Key::F);
+    window.get_by_label("Name").type_text("loose");
+    window.run_steps(2);
+    settle(&mut window);
+    // Long enough for the pause after a key, and for the reading thread.
+    let wait = |window: &mut Harness<'static, App>| {
+        for _ in 0..60 {
+            window.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    key(&mut window, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(window.state().chosen_name().unwrap(), "loose.txt");
+    wait(&mut window);
+    assert!(window.query_by_label("made up").is_none(), "read without a click");
+    window.get_by_label_contains("loose.txt, ").click();
+    wait(&mut window);
+    window.get_by_label("made up");
+}

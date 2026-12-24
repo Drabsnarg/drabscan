@@ -105,7 +105,8 @@ pub(crate) enum Action {
     Export,
     Focus(usize),
     ChooseFolder,
-    Scan(Vec<PathBuf>),
+    /// Again, and whether to refuse whatever turns out to be a network drive.
+    Scan(Vec<PathBuf>, bool),
     ScanTicked,
     Cancel,
     Retry,
@@ -188,7 +189,7 @@ pub struct App {
     cancel: Option<Arc<AtomicBool>>,
     refresh: Refresh,
     /// Asked for while a refresh was running, and next in turn.
-    next: Option<(Vec<PathBuf>, bool)>,
+    next: Option<Scan>,
     progress: String,
     step: Option<Progress>,
     messages: Vec<String>,
@@ -341,30 +342,45 @@ impl App {
     /// Reads the saved scans again. What is shown stays until they are here.
     fn reload(&mut self) {
         self.loading = true;
-        self.loaded += 1;
         work::load(self.store.clone_folder(), self.back.clone());
     }
 
     /// Scans these folders one after another. Naming a network drive here is
     /// what picks it.
     pub fn scan(&mut self, paths: Vec<PathBuf>, replace: bool) {
-        if paths.is_empty() || self.scanning() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.start_scan(Scan { paths, replace, refresh: false, cancel });
+    }
+
+    fn start_scan(&mut self, scan: Scan) {
+        if scan.paths.is_empty() || self.scanning() {
             return;
         }
         if let Refresh::Running { cancel, .. } = &self.refresh {
             // What was asked for goes first, and the refresh starts over after.
             cancel.store(true, Ordering::Relaxed);
-            self.next = Some((paths, replace));
+            self.next = Some(scan);
             return;
         }
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.cancel = Some(cancel.clone());
+        self.cancel = Some(scan.cancel.clone());
         self.messages.clear();
         self.refused.clear();
         self.progress = "Starting…".into();
         self.step = None;
-        let scan = Scan { paths, replace, refresh: false, cancel };
         work::scan(self.store.clone_folder(), scan, self.back.clone());
+    }
+
+    /// Stops the scan or refresh that is running, and one that waits for it.
+    pub fn stop(&mut self) {
+        self.next = None;
+        let running = match &self.refresh {
+            Refresh::Running { cancel, .. } => Some(cancel),
+            _ => self.cancel.as_ref(),
+        };
+        if let Some(cancel) = running {
+            cancel.store(true, Ordering::Relaxed);
+            self.progress = "Cancelling…".into();
+        }
     }
 
     /// Brings the drives of this computer up to date, once for each opening of
@@ -395,6 +411,8 @@ impl App {
             }
         }
         let before = self.data.replace(data);
+        // Only now, so that no search of the old scans passes for one of these.
+        self.loaded += 1;
         let place = |d: &Data| d.map.item_path(Item::Folder(self.focus));
         // The very top stays the top, whatever is under it now.
         let folder = before.as_ref().filter(|_| self.focus != 0).and_then(place);
@@ -467,9 +485,9 @@ impl App {
                     self.step = None;
                     if let Refresh::Running { changed, .. } = self.refresh {
                         self.refresh = Refresh::Done;
-                        if let Some((paths, replace)) = self.next.take() {
+                        if let Some(scan) = self.next.take() {
                             self.refresh = Refresh::Due;
-                            self.scan(paths, replace);
+                            self.start_scan(scan);
                         } else if changed {
                             self.reload();
                         }
@@ -797,10 +815,10 @@ impl App {
         let Some(data) = &self.data else { return };
         let now = text::now();
         let scanning = self.scanning();
-        let mut again = |ui: &mut Ui, scans: &[PathBuf]| {
+        let mut again = |ui: &mut Ui, scans: &[PathBuf], local: bool| {
             let button = egui::Button::new("Refresh").small();
             if ui.add_enabled(!scanning, button).on_hover_text("Scan it again").clicked() {
-                actions.push(Action::Scan(scans.to_vec()));
+                actions.push(Action::Scan(scans.to_vec(), local));
             }
         };
         egui::ScrollArea::vertical().max_height(ui.available_height() - 90.0).show(ui, |ui| {
@@ -823,7 +841,7 @@ impl App {
                         fullness(ui, room);
                     }
                     if !drive.scans.is_empty() {
-                        again(ui, &drive.scans);
+                        again(ui, &drive.scans, !drive.network);
                     }
                 });
             }
@@ -837,7 +855,7 @@ impl App {
                 let detail = format!("{kind}, scanned {}", text::age(now, scan.scanned_at));
                 ui.indent(&scan.path, |ui| {
                     ui.label(RichText::new(detail).color(DIM).small());
-                    again(ui, std::slice::from_ref(&scan.path));
+                    again(ui, std::slice::from_ref(&scan.path), !scan.network);
                 });
             }
         });
@@ -1227,21 +1245,15 @@ impl App {
                     self.scan(vec![folder], false);
                 }
             }
-            Action::Scan(paths) => self.scan(paths, false),
+            Action::Scan(paths, refresh) => {
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.start_scan(Scan { paths, replace: false, refresh, cancel });
+            }
             Action::ScanTicked => {
                 let ticked = std::mem::take(&mut self.ticked);
                 self.scan(ticked.into_iter().collect(), false);
             }
-            Action::Cancel => {
-                let running = match &self.refresh {
-                    Refresh::Running { cancel, .. } => Some(cancel),
-                    _ => self.cancel.as_ref(),
-                };
-                if let Some(cancel) = running {
-                    cancel.store(true, Ordering::Relaxed);
-                    self.progress = "Cancelling…".into();
-                }
-            }
+            Action::Cancel => self.stop(),
             Action::List(pick) => self.list(*pick),
             Action::Up => self.up(),
             Action::SaveFilter => {
@@ -1520,5 +1532,46 @@ trait CloneFolder {
 impl CloneFolder for Store {
     fn clone_folder(&self) -> Store {
         Store { folder: self.folder.clone() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stop_also_drops_the_scan_that_waits_behind_a_refresh() {
+        let keep = tempfile::tempdir().unwrap();
+        let mut app = App::new(egui::Context::default(), Store { folder: keep.path().into() });
+        let cancel = Arc::new(AtomicBool::new(false));
+        app.refresh = Refresh::Running { cancel: cancel.clone(), changed: false };
+        app.scan(vec![keep.path().into()], false);
+        assert!(app.next.is_some() && cancel.load(Ordering::Relaxed));
+        app.stop();
+        app.back.send(Message::ScansEnded);
+        app.receive();
+        assert!(!app.scanning() && !app.refreshing());
+    }
+
+    /// A search can be typed while the saved scans are being read again.
+    #[test]
+    fn a_search_of_the_old_scans_is_asked_again_of_the_new_ones() {
+        let keep = tempfile::tempdir().unwrap();
+        let mut app = App::new(egui::Context::default(), Store { folder: keep.path().into() });
+        let settle = |app: &mut App| {
+            while app.busy() {
+                app.receive();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        settle(&mut app);
+        let old = Arc::as_ptr(&app.data.as_ref().unwrap().scans);
+        app.reload();
+        app.query = "harbor".into();
+        app.search();
+        let asked = app.loaded;
+        settle(&mut app);
+        assert_ne!(Arc::as_ptr(&app.data.as_ref().unwrap().scans), old);
+        assert_ne!(app.found.unwrap().criteria.loaded, asked, "the old answer was kept");
     }
 }

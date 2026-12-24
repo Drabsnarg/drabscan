@@ -83,8 +83,9 @@ and search), Split (both) and Apps.
 
 When drabscan opens, it shows the last scans at once and brings those of this
 computer's own drives up to date in the background. A tick under Drives turns that
-off. Network drives never take part: each has a Refresh button under Drives, and
-the top of the window says how old the scans are.
+off. A scan that also holds a disk which is not connected waits until it is.
+Network drives never take part: each has a Refresh button under Drives, and the
+top of the window says how old the scans are.
 
 - **The ring** is your folders, largest first. Click a slice to go into it, and
   "Up a level" or the middle to go back. Point at a slice to see its name and
@@ -106,8 +107,8 @@ the top of the window says how old the scans are.
 
 The list shows as details, tiles or icons, with a preview of the chosen item. A
 preview or thumbnail reads the file, and nothing is ever run or changed. Files
-kept online only are left alone, and on a network drive only the file you choose
-is read. A folder can be listed with everything in it or "This folder only".
+kept online only are left alone, and on a network drive only the file you click
+is read, never one you pass with the arrow keys. A folder can be listed with everything in it or "This folder only".
 
 Right-click a line or a slice to open its folder, copy its path or save the list
 for a spreadsheet, codecs included. Saving a list never replaces a file that is already there.

@@ -385,3 +385,42 @@ fn a_folder_in_the_ring_is_found_again_by_its_path() {
     assert_eq!(map.find(root().as_bytes()), Some(0));
     assert_eq!(map.find(b"/no such place"), None);
 }
+
+/// A share can be scanned through a link in a local folder. It is still a share.
+#[test]
+fn a_share_never_counts_as_a_scan_of_a_local_drive() {
+    use drabscan::volumes::{Drive, Kind};
+    let drive = |path: &str, kind| Drive { path: path.into(), kind, source: "made up".into() };
+    let mut linked = Builder::new(b"/nas/media".to_vec(), 1_000).finish();
+    linked.network = true;
+    linked.typed = b"/home/films".to_vec();
+    linked.drives = vec![b"/nas".to_vec()];
+    let mut volumes =
+        Volumes { drives: vec![drive("/", Kind::Local), drive("/nas", Kind::Network)] };
+    let scans = [linked];
+    let rows = job::drive_list(&scans, &volumes);
+    assert!(rows[0].scans.is_empty(), "{:?}", rows[0]);
+    assert_eq!(rows[0].status, job::Status::NotScanned);
+    assert_eq!(rows[1].scans, [std::path::PathBuf::from("/home/films")]);
+    assert!(job::off_list(&scans, &volumes).is_empty());
+    // Unmounted, its folder is on the local drive, and its scan is not.
+    volumes.drives.pop();
+    assert!(job::drive_list(&scans, &volumes)[0].scans.is_empty());
+    assert_eq!(job::off_list(&scans, &volumes).len(), 1);
+}
+
+/// A scan of a folder can hold files of a disk that is mounted in it. Without
+/// the disk, a new scan would lose them.
+#[test]
+fn a_scan_waits_while_one_of_its_disks_is_not_connected() {
+    let s = Scan::new();
+    s.run(false, false).unwrap();
+    let mut index = s.indexes().remove(0);
+    index.drives.push(b"/gone".to_vec());
+    assert!(job::refreshable(&[index], &Volumes::current().unwrap()).is_empty());
+    let mut index = s.indexes().remove(0);
+    index.drives.push(b"/gone".to_vec());
+    Store { folder: s.keep.path().join("data") }.save(&index).unwrap();
+    let failed = s.refresh(&s.media()).unwrap_err();
+    assert!(failed.can_replace && failed.message.contains("not connected"), "{}", failed.message);
+}

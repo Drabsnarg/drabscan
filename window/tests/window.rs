@@ -190,7 +190,8 @@ fn a_network_scan_waits_for_its_refresh_button() {
     assert_eq!(window.state().files_shown(), 2, "not read again by itself");
     window.get_by_label("Drives").click();
     window.run_steps(3);
-    window.get_by_label("Refresh").click();
+    // By its label, as a long list of drives can push it out of sight.
+    window.get_by_label("Refresh").click_accesskit();
     window.run_steps(3);
     settle(&mut window);
     // Read now, and refused because it is no network drive any more.
