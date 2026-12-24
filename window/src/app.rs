@@ -6,7 +6,7 @@ use crate::art::Art;
 use crate::browse::search_box;
 use crate::ring::{self, Geometry, LEVELS};
 use crate::saved::{self, KINDS, Looks, Narrow, Saved};
-use crate::theme::{self, CREAM as PAPER, DIM, LIVE, PANEL};
+use crate::theme::{self, CREAM as PAPER, DIM, FOAM, PANEL, SHOAL};
 use crate::work::{self, Back, Criteria, Data, Export, Found, Message, Scan};
 use crate::{icon, open, scanfx};
 use drabscan::index::Store;
@@ -717,7 +717,12 @@ impl App {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
             paint_mark(ui, rect);
-            ui.label(RichText::new("drabscan").font(theme::display(24.0)));
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for (half, colour) in [("DRAB", PAPER), ("SCAN", SHOAL)] {
+                    ui.label(RichText::new(half).font(theme::display(25.0)).color(colour));
+                }
+            });
             ui.add_space(12.0);
             for (view, name) in VIEWS {
                 if ui.selectable_label(self.view == view, name).clicked() {
@@ -920,7 +925,7 @@ impl App {
             painter.text(at, egui::Align2::CENTER_CENTER, what, font, colour);
         };
         text(-20.0, &short, 14.0, PAPER);
-        text(4.0, &size(bytes), 22.0, LIVE);
+        text(4.0, &size(bytes), 22.0, FOAM);
         let share = bytes as f64 * 100.0 / map.size(self.focus).max(1) as f64;
         match (under, map.parent(self.focus)) {
             (Some(_), _) => text(28.0, &format!("{share:.1}%"), 12.0, DIM),
@@ -1173,7 +1178,7 @@ impl App {
                     }
                 });
                 if let Some((words, _)) = &self.archive {
-                    ui.label(RichText::new(words).color(LIVE));
+                    ui.label(RichText::new(words).color(FOAM));
                 }
                 ui.label(RichText::new("Here be large files.").color(DIM).small());
             }
@@ -1368,13 +1373,13 @@ fn row(ui: &mut Ui, line: &Line, actions: &mut Vec<Action>) {
     // How much of everything this is, as a thin bar under the line.
     let bar = (rect.width() - 8.0) * line.share.clamp(0.0, 1.0);
     let at = pos2(rect.left() + 4.0, rect.bottom() - 3.0);
-    painter.rect_filled(Rect::from_min_size(at, vec2(bar, 2.0)), 0.0, LIVE);
+    painter.rect_filled(Rect::from_min_size(at, vec2(bar, 2.0)), 0.0, SHOAL);
 
     let body = TextStyle::Body.resolve(ui.style());
     let small = TextStyle::Small.resolve(ui.style());
-    let number = painter.layout_no_wrap(bytes, body.clone(), LIVE);
+    let number = painter.layout_no_wrap(bytes, body.clone(), FOAM);
     let number_width = number.size().x;
-    painter.galley(pos2(rect.right() - 6.0 - number_width, rect.top() + 5.0), number, LIVE);
+    painter.galley(pos2(rect.right() - 6.0 - number_width, rect.top() + 5.0), number, FOAM);
     let left = |y: f32, text: &str, font: FontId, colour: Color32, room: f32| {
         let mut job = egui::text::LayoutJob::simple_singleline(text.into(), font, colour);
         job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(20.0));
@@ -1467,7 +1472,7 @@ fn fullness(ui: &mut Ui, room: &Room) {
     ui.painter().rect_filled(rect, round, theme::LINE);
     let part = vec2(rect.width() * taken.clamp(0.0, 1.0), rect.height());
     // Nearly full is worth a warning.
-    let colour = if taken > 0.9 { theme::LAMP } else { theme::SEA };
+    let colour = if taken > 0.9 { theme::LAMP } else { SHOAL };
     ui.painter().rect_filled(Rect::from_min_size(rect.min, part), round, colour);
     let words = format!("{} free of {}", size(room.free), size(room.total));
     ui.label(RichText::new(words).color(DIM).small());
@@ -1494,11 +1499,12 @@ pub(crate) fn shorten(name: &str, most: usize) -> String {
 }
 
 fn paint_mark(ui: &Ui, rect: Rect) {
-    let size = icon::SIZE as usize;
-    let id = egui::Id::unique("mark");
+    // At the size it has on this screen, as small sizes are drawn differently.
+    let size = (rect.width() * ui.ctx().pixels_per_point()).round().clamp(16.0, 256.0) as u32;
+    let id = egui::Id::unique("mark").with(size);
     let texture: egui::TextureHandle = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_else(|| {
-        let image =
-            egui::ColorImage::from_rgba_unmultiplied([size, size], &icon::pixels(icon::SIZE));
+        let side = size as usize;
+        let image = egui::ColorImage::from_rgba_unmultiplied([side, side], &icon::pixels(size));
         let texture = ui.ctx().load_texture("mark", image, egui::TextureOptions::LINEAR);
         ui.ctx().data_mut(|d| d.insert_temp(id, texture.clone()));
         texture

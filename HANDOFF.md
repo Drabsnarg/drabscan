@@ -2,8 +2,8 @@
 
 ## Where it stands: 1.1.0, being built (2026-12-24)
 
-Branch `claude/project-thread-g0k1xk`, made from the released 1.0.0. Not released: it needs the new
-icon and look, a review by a fresh session, and then the owner's yes to publish.
+Branch `claude/project-thread-g0k1xk`, made from the released 1.0.0. Not released: it needs a
+review by a fresh session first. The owner has asked for it to be published once it is done.
 
 What changed since 1.0.0:
 
@@ -19,6 +19,9 @@ What changed since 1.0.0:
 - **`--json`** for `drives`, `report`, `archive`, `find` and `unread` (`src/answers.rs`, `src/json.rs`).
   Network drives nobody picked are counted and not named, except by `drives`.
 - **Codec** is the last column of a saved list.
+- **A new icon and look, "Sounding"**, from the owner's brand kit. `window/src/icon.rs` has three
+  drawings for small, medium and large sizes, and `window/src/theme.rs` the colours. The kit's stencil
+  typeface for tabs is not used: it is hard to read at the size of a tab.
 - The tagline is under the title of the README and in the window before the first scan. The line "Here
   be large files." is under Free up space.
 

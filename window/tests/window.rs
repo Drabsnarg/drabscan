@@ -222,7 +222,8 @@ fn a_refresh_does_not_get_in_the_way() {
         assert!(start.elapsed() < Duration::from_secs(60));
         window.step();
     }
-    let film = s.media().join("Harbor Film");
+    // As the scan names it: the temporary folder may go by a second name.
+    let film = drabscan::volumes::resolve(&s.media().join("Harbor Film")).unwrap();
     window.state_mut().go_to(film.as_os_str().as_encoded_bytes());
     settle(&mut window);
     window.state_mut().scan(vec![s.media()], false);

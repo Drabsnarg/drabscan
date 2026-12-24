@@ -248,7 +248,7 @@ you used `--data` or set `DRABSCAN_DATA`, delete the `.drabscan` files, `drabsca
 
 Rust and Git are separate programs. Remove them only if nothing else needs them.
 
-The window's typefaces are Inter, Big Shoulders Display and IBM Plex Mono, each under the SIL
+The window's look and the icon are called Sounding, as in measuring depth. The typefaces are Inter, Big Shoulders Display and IBM Plex Mono, each under the SIL
 Open Font License. Their licences are in `window/assets/fonts`.
 
 ## Good to know

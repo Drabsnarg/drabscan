@@ -1,4 +1,5 @@
-//! The Drabsnarg look: colours, type and spacing, in one place.
+//! The look of drabscan, called Sounding, as in measuring depth: colours, type
+//! and spacing, in one place. It is a relative of the Drabsnarg look.
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle,
@@ -6,20 +7,28 @@ use eframe::egui::{
 };
 use std::sync::Arc;
 
-/// Deep Water, the ground everything sits on.
-pub const DEEP: Color32 = Color32::from_rgb(11, 26, 24);
-pub const PANEL: Color32 = Color32::from_rgb(14, 33, 30);
-pub const CARD: Color32 = Color32::from_rgb(19, 43, 39);
-/// Murk, for what is chosen.
-pub const MURK: Color32 = Color32::from_rgb(22, 59, 53);
-pub const LINE: Color32 = Color32::from_rgb(36, 74, 66);
-/// Sea Glass.
-pub const SEA: Color32 = Color32::from_rgb(168, 216, 192);
-/// Live Green, the one bright point.
+/// Abyss, the ground everything sits on.
+pub const PANEL: Color32 = Color32::from_rgb(8, 32, 43);
+/// A little darker, for boxes to type in and the ground of a picture.
+pub const DEEP: Color32 = Color32::from_rgb(5, 22, 31);
+/// Halfway to Trench, for buttons and cards.
+pub const CARD: Color32 = Color32::from_rgb(14, 45, 58);
+/// Trench, for what is chosen, and for dividers.
+pub const MURK: Color32 = Color32::from_rgb(23, 64, 78);
+pub const LINE: Color32 = MURK;
+pub const DEPTH: Color32 = Color32::from_rgb(47, 127, 142);
+/// For links, bars and what the pointer is on.
+pub const SHOAL: Color32 = Color32::from_rgb(91, 184, 196);
+/// For figures.
+pub const FOAM: Color32 = Color32::from_rgb(205, 235, 230);
+/// Live Green, only for what is going on now or has gone well.
 pub const LIVE: Color32 = Color32::from_rgb(61, 240, 160);
 pub const CREAM: Color32 = Color32::from_rgb(236, 229, 210);
-pub const DIM: Color32 = Color32::from_rgb(127, 165, 150);
+/// Shoal and Foam held back, for what is said on the side.
+pub const DIM: Color32 = Color32::from_rgb(133, 170, 178);
+/// Only for errors.
 pub const TALLY: Color32 = Color32::from_rgb(255, 74, 46);
+/// The one lit thing: the mark of a choice, and a warning.
 pub const LAMP: Color32 = Color32::from_rgb(245, 176, 64);
 
 /// Big Shoulders, for names and large numbers.
@@ -37,7 +46,7 @@ fn fonts(ctx: &egui::Context) {
         fonts.font_data.insert(name.into(), Arc::new(data));
     };
     add("inter", include_bytes!("../assets/fonts/Inter-wght.ttf"), Some(430.0));
-    add("shoulders", include_bytes!("../assets/fonts/BigShouldersDisplay-wght.ttf"), Some(800.0));
+    add("shoulders", include_bytes!("../assets/fonts/BigShouldersDisplay-wght.ttf"), Some(900.0));
     add("plex", include_bytes!("../assets/fonts/IBMPlexMono-Medium.ttf"), None);
     // The built-in fonts stay behind these, for the signs they lack.
     let family = |fonts: &mut FontDefinitions, family: FontFamily, name: &str| {
@@ -70,11 +79,11 @@ pub fn apply(ctx: &egui::Context) {
         v.extreme_bg_color = DEEP;
         v.faint_bg_color = CARD;
         v.override_text_color = Some(CREAM);
-        v.hyperlink_color = LIVE;
+        v.hyperlink_color = SHOAL;
         v.warn_fg_color = LAMP;
         v.error_fg_color = TALLY;
         v.selection.bg_fill = MURK;
-        v.selection.stroke = Stroke::new(1.0, LIVE);
+        v.selection.stroke = Stroke::new(1.0, LAMP);
         v.window_stroke = Stroke::new(1.0, LINE);
         v.menu_corner_radius = CornerRadius::same(8);
         v.window_corner_radius = CornerRadius::same(10);
@@ -84,10 +93,10 @@ pub fn apply(ctx: &egui::Context) {
         v.widgets.inactive.bg_stroke = Stroke::new(1.0, LINE);
         v.widgets.hovered.weak_bg_fill = MURK;
         v.widgets.hovered.bg_fill = MURK;
-        v.widgets.hovered.bg_stroke = Stroke::new(1.0, LIVE);
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, SHOAL);
         v.widgets.active.weak_bg_fill = MURK;
         v.widgets.active.bg_fill = LINE;
-        v.widgets.active.bg_stroke = Stroke::new(1.0, LIVE);
+        v.widgets.active.bg_stroke = Stroke::new(1.0, SHOAL);
         v.widgets.open.weak_bg_fill = MURK;
         for widget in [
             &mut v.widgets.noninteractive,

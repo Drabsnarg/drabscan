@@ -5,7 +5,7 @@ use crate::app::{Action, App, Pick, menu, shorten};
 use crate::art::{Art, Want};
 use crate::open;
 use crate::saved::{DENSITIES, Density, SHAPES, Shape};
-use crate::theme::{self, CARD, CREAM, DIM, LAMP, LINE, LIVE, MURK, SEA};
+use crate::theme::{self, CARD, CREAM, DIM, FOAM, LAMP, LINE, MURK};
 use drabscan::clock as when;
 use drabscan::search::{Hit, Order};
 use drabscan::text::{number, printable, size};
@@ -126,13 +126,13 @@ fn drawn(ui: &Ui, told: &Told, rect: Rect) {
         painter.rect_stroke(
             sheet,
             CornerRadius::same(2),
-            Stroke::new(1.0, SEA),
+            Stroke::new(1.0, FOAM),
             StrokeKind::Inside,
         );
         if side > 28.0 {
             let font = FontId::monospace(side * 0.18);
             let short: String = told.extension.chars().take(4).collect();
-            painter.text(sheet.center(), Align2::CENTER_CENTER, short.to_uppercase(), font, SEA);
+            painter.text(sheet.center(), Align2::CENTER_CENTER, short.to_uppercase(), font, FOAM);
         }
     }
 }
@@ -192,7 +192,7 @@ fn back(ui: &Ui, rect: Rect, response: &Response, chosen: bool, striped: bool) {
     }
     if chosen {
         let bar = Rect::from_min_size(rect.min, vec2(3.0, rect.height()));
-        ui.painter().rect_filled(bar, CornerRadius::same(2), LIVE);
+        ui.painter().rect_filled(bar, CornerRadius::same(2), LAMP);
     }
 }
 
@@ -426,7 +426,7 @@ impl App {
                     let fits = (folder.width() / 6.4) as usize;
                     let place = shorten(&told.folder, fits);
                     line(ui, folder, &place, FontId::proportional(12.0), DIM, false);
-                    line(ui, bytes, &told.bytes(), small.clone(), SEA, true);
+                    line(ui, bytes, &told.bytes(), small.clone(), FOAM, true);
                     let when = when::file(told.hit.modified);
                     line(ui, modified, &when, small.clone(), DIM, false);
                     let mut about = told.kind();

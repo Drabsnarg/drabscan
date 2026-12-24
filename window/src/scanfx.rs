@@ -2,7 +2,7 @@
 //! round, and the numbers as they climb. Drawn thirty times a second and only
 //! while scanning, so it costs the scan next to nothing.
 
-use crate::theme::{self, CREAM, DIM, LINE, LIVE, SEA};
+use crate::theme::{self, CREAM, DEPTH, DIM, FOAM, LINE, LIVE, SHOAL};
 use drabscan::scan::Progress;
 use drabscan::text::{number, size};
 use eframe::egui::{self, Color32, CornerRadius, Mesh, Pos2, Rect, Shape, Stroke, Ui, pos2, vec2};
@@ -22,7 +22,7 @@ fn fade(colour: Color32, alpha: f32) -> Color32 {
 
 fn radar(ui: &Ui, centre: Pos2, radius: f32, seconds: f32) {
     let painter = ui.painter();
-    for (part, colour) in [(1.0, SEA), (0.68, DIM), (0.36, LINE)] {
+    for (part, colour) in [(1.0, FOAM), (0.68, SHOAL), (0.36, DEPTH)] {
         painter.circle_stroke(centre, radius * part, Stroke::new(1.5, fade(colour, 0.55)));
     }
     // The beam: brightest at its leading edge, fading behind it.

@@ -464,13 +464,13 @@ fn json_answers_count_unpicked_network_drives_and_do_not_name_them() {
     let file = index_file(&s);
     let mut index = Index::load(&file).unwrap();
     index.skipped.push(Skipped {
-        path: [&*index.root, b"/private share"].concat(),
+        path: [&*index.root, b"/hush share"].concat(),
         dir: 0,
         reason: SkipReason::Network,
-        source: "//secret.example/private".into(),
+        source: "//secret.example/hush".into(),
     });
     index.save(&file).unwrap();
-    assert!(s.ok(&["report", "media"]).contains("private"), "people are told which");
+    assert!(s.ok(&["report", "media"]).contains("hush"), "people are told which");
     for args in [
         &["report", "media", "--json"][..],
         &["find", "a", "--in", "media", "--json"],
@@ -478,7 +478,7 @@ fn json_answers_count_unpicked_network_drives_and_do_not_name_them() {
         &["unread", "media", "--json"],
     ] {
         let text = s.ok(args);
-        assert!(!text.contains("private") && !text.contains("secret"), "{args:?}: {text}");
+        assert!(!text.contains("hush") && !text.contains("secret"), "{args:?}: {text}");
     }
     let out = json(&s, &["report", "media", "--json"]);
     assert_eq!(out["not_counted"]["network_drives"], 1);
