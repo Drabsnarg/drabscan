@@ -7,15 +7,7 @@ use std::process::Command;
 
 /// A stored path as the system takes it, if it can be written that way.
 pub fn system_path(path: &[u8]) -> Option<PathBuf> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        Some(std::ffi::OsStr::from_bytes(path).into())
-    }
-    #[cfg(not(unix))]
-    {
-        std::str::from_utf8(path).ok().map(PathBuf::from)
-    }
+    drabscan::volumes::stored_path(path)
 }
 
 /// The program and its arguments, which on Windows are one ready-made string.

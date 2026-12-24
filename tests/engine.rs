@@ -168,9 +168,32 @@ impl Scan {
                 readers: Some(2),
                 replace,
                 cancel: Some(&cancel),
+                refresh: false,
             },
             &mut |_| {},
         )
+    }
+
+    fn media(&self) -> std::path::PathBuf {
+        self.keep.path().join("media")
+    }
+
+    fn indexes(&self) -> Vec<Index> {
+        Store { folder: self.keep.path().join("data") }.load_all().unwrap().0
+    }
+
+    /// What the window does by itself when it opens.
+    fn refresh(&self, root: &std::path::Path) -> Result<job::Done, job::Failed> {
+        let store = Store { folder: self.keep.path().join("data") };
+        let request = Request {
+            path: root,
+            recheck: false,
+            readers: Some(2),
+            replace: false,
+            cancel: None,
+            refresh: true,
+        };
+        job::scan(&store, &Log::new(store.folder.clone()), request, &mut |_| {})
     }
 
     fn saved(&self) -> usize {
@@ -263,4 +286,141 @@ fn a_small_scanned_place_still_has_its_own_slice() {
     // What is inside the small place stays within its slice.
     let inside = slices.iter().filter(|s| s.level == 2 && s.start >= own.start);
     assert!(inside.clone().count() == 1 && inside.clone().all(|s| s.end <= own.end + 1e-9));
+}
+
+#[test]
+fn a_local_scan_is_refreshed_and_keeps_the_name_it_was_given() {
+    let s = Scan::new();
+    s.run(false, false).unwrap();
+    let mut index = s.indexes().remove(0);
+    index.typed = b"as it was typed".to_vec();
+    Store { folder: s.keep.path().join("data") }.save(&index).unwrap();
+    fs::write(s.media().join("b.txt"), "new").unwrap();
+    let roots = job::refreshable(&s.indexes(), &Volumes::current().unwrap());
+    assert_eq!(roots.len(), 1);
+    let done = s.refresh(&roots[0]).unwrap();
+    assert_eq!(done.index.files.len(), 2);
+    assert_eq!(done.index.typed, b"as it was typed");
+}
+
+/// The rule that matters most: nothing on a network drive is read unasked.
+#[test]
+fn network_scans_and_drives_that_changed_are_never_refreshed() {
+    let s = Scan::new();
+    s.run(false, false).unwrap();
+    let volumes = Volumes::current().unwrap();
+    let with = |change: &dyn Fn(&mut Index)| {
+        let mut index = s.indexes().remove(0);
+        change(&mut index);
+        job::refreshable(&[index], &volumes).len()
+    };
+    assert_eq!(with(&|_| {}), 1);
+    assert_eq!(with(&|i| i.network = true), 0, "it was a network drive");
+    assert_eq!(with(&|i| i.drives = vec![b"/gone".to_vec()]), 0, "its drive is not there now");
+
+    let mut shared = volumes.clone();
+    let here = shared.containing(&s.media()).unwrap().path.clone();
+    shared.drives.push(drabscan::volumes::Drive {
+        path: here,
+        kind: drabscan::volumes::Kind::Network,
+        source: "//nas.example/media".into(),
+    });
+    assert!(job::refreshable(&s.indexes(), &shared).is_empty(), "a share is there now");
+}
+
+#[test]
+fn a_scan_inside_another_one_is_refreshed_with_it() {
+    let s = Scan::new();
+    s.run(false, false).unwrap();
+    let outer = s.indexes().remove(0);
+    let mut inner = Builder::new([&*outer.root, b"/deep"].concat(), 2_000).finish();
+    inner.drives = outer.drives.clone();
+    let root = outer.root.clone();
+    let roots = job::refreshable(&[inner, outer], &Volumes::current().unwrap());
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0].as_os_str().as_encoded_bytes(), root);
+}
+
+/// Two USB disks can take turns at one drive letter.
+#[test]
+fn a_refresh_does_not_replace_the_scan_of_another_disk() {
+    let s = Scan::new();
+    s.run(false, false).unwrap();
+    fs::remove_file(s.media().join("a.txt")).unwrap();
+    fs::write(s.media().join("other.txt"), "another disk").unwrap();
+    fs::create_dir(s.media().join("System Volume Information")).unwrap();
+    let failed = s.refresh(&s.media()).unwrap_err();
+    assert!(failed.message.contains("another disk") && failed.can_replace, "{}", failed.message);
+    assert_eq!(s.indexes()[0].file_name(0), b"a.txt");
+    // A person who asks for it gets it.
+    assert_eq!(s.run(false, false).unwrap().index.file_name(0), b"other.txt");
+}
+
+#[test]
+fn a_refresh_never_starts_on_a_folder_that_was_not_scanned() {
+    let s = Scan::new();
+    assert!(s.refresh(&s.media()).is_err());
+    assert_eq!(s.saved(), 0);
+}
+
+#[test]
+fn a_local_drive_says_how_full_it_is_and_a_network_drive_is_not_asked() {
+    use drabscan::volumes::{Drive, Kind};
+    let volumes = Volumes::current().unwrap();
+    let here = volumes.containing(&std::env::temp_dir()).unwrap().clone();
+    let room = volumes.room(&Drive { kind: Kind::Local, ..here.clone() }).expect("room");
+    assert!(room.total > 0 && room.free <= room.total, "{room:?}");
+    let share = Drive { kind: Kind::Network, ..here.clone() };
+    assert_eq!(volumes.room(&share), None);
+    // A disk hidden under a share: asking for it would ask the share.
+    let hidden = Volumes { drives: vec![here.clone(), share] };
+    assert_eq!(hidden.room(&here), None);
+}
+
+#[test]
+fn a_folder_in_the_ring_is_found_again_by_its_path() {
+    let map = map();
+    let sub = child(&map, child(&map, 0, "Big"), "sub");
+    assert_eq!(map.find(&map.path(sub).unwrap()), Some(sub));
+    assert_eq!(map.find(root().as_bytes()), Some(0));
+    assert_eq!(map.find(b"/no such place"), None);
+}
+
+/// A share can be scanned through a link in a local folder. It is still a share.
+#[test]
+fn a_share_never_counts_as_a_scan_of_a_local_drive() {
+    use drabscan::volumes::{Drive, Kind};
+    let drive = |path: &str, kind| Drive { path: path.into(), kind, source: "made up".into() };
+    let mut linked = Builder::new(b"/nas/media".to_vec(), 1_000).finish();
+    linked.network = true;
+    linked.typed = b"/home/films".to_vec();
+    linked.drives = vec![b"/nas".to_vec()];
+    let mut volumes =
+        Volumes { drives: vec![drive("/", Kind::Local), drive("/nas", Kind::Network)] };
+    let scans = [linked];
+    let rows = job::drive_list(&scans, &volumes);
+    assert!(rows[0].scans.is_empty(), "{:?}", rows[0]);
+    assert_eq!(rows[0].status, job::Status::NotScanned);
+    assert_eq!(rows[1].scans, [std::path::PathBuf::from("/home/films")]);
+    assert!(job::off_list(&scans, &volumes).is_empty());
+    // Unmounted, its folder is on the local drive, and its scan is not.
+    volumes.drives.pop();
+    assert!(job::drive_list(&scans, &volumes)[0].scans.is_empty());
+    assert_eq!(job::off_list(&scans, &volumes).len(), 1);
+}
+
+/// A scan of a folder can hold files of a disk that is mounted in it. Without
+/// the disk, a new scan would lose them.
+#[test]
+fn a_scan_waits_while_one_of_its_disks_is_not_connected() {
+    let s = Scan::new();
+    s.run(false, false).unwrap();
+    let mut index = s.indexes().remove(0);
+    index.drives.push(b"/gone".to_vec());
+    assert!(job::refreshable(&[index], &Volumes::current().unwrap()).is_empty());
+    let mut index = s.indexes().remove(0);
+    index.drives.push(b"/gone".to_vec());
+    Store { folder: s.keep.path().join("data") }.save(&index).unwrap();
+    let failed = s.refresh(&s.media()).unwrap_err();
+    assert!(failed.can_replace && failed.message.contains("not connected"), "{}", failed.message);
 }

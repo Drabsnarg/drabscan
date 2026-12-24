@@ -1,5 +1,7 @@
 # drabscan
 
+*Know what is down there.*
+
 Drabscan is a file scanner that shows drive status in a visually intuitive and
 easily navigable way, including NAS drives if selected, alongside a file index
 that can help manage those files.
@@ -18,7 +20,8 @@ It was built with [Claude Code](https://claude.com/claude-code).
 - **How old is it all?** By the date each file last changed.
 - **What can I archive to free 10 TB?** The projects nobody has changed for the
   longest time, until they add up.
-- **Where is that file?** Search by name.
+- **Where is that file?** Search by name, type, size, date or codec.
+- **How full is each drive?** Free space, for the drives of this computer.
 
 Answers come from a saved scan, so they do not touch the drive again.
 
@@ -78,6 +81,12 @@ folder…". A network drive is read only if you tick it or pick a folder on it, 
 a scan can be cancelled. There are four views: Folders (the ring), Files (lists
 and search), Split (both) and Apps.
 
+When drabscan opens, it shows the last scans at once and brings those of this
+computer's own drives up to date in the background. A tick under Drives turns that
+off. A scan that also holds a disk which is not connected waits until it is.
+Network drives never take part: each has a Refresh button under Drives, and the
+top of the window says how old the scans are.
+
 - **The ring** is your folders, largest first. Click a slice to go into it, and
   "Up a level" or the middle to go back. Point at a slice to see its name and
   size. Among several scanned drives each has a slice wide enough to click, so a
@@ -85,8 +94,8 @@ and search), Split (both) and Apps.
 - **Find** lists every file and folder and narrows as you type. The kind buttons
   can be pressed together, such as Video and Folders. Advanced holds the rest:
   codecs, dates, drives, type, size, and matching by case, whole word or folder
-  name. You can save a set of filters under a name, or type them:
-  `ext:mov,mxf`, `size:>1GB`, `age:>6m`, `codec:prores`, `in:name` or `-word`.
+  name. You can save a set of filters under a name, or type them, as shown under
+  [Search](#search).
 - **Codec, Project and Age** are the three breakdowns. Click a row to list its files.
 - **Free up space** suggests which projects to move away to free the space you
   name. It moves nothing.
@@ -98,11 +107,42 @@ and search), Split (both) and Apps.
 
 The list shows as details, tiles or icons, with a preview of the chosen item. A
 preview or thumbnail reads the file, and nothing is ever run or changed. Files
-kept online only are left alone, and on a network drive only the file you choose
-is read. A folder can be listed with everything in it or "This folder only".
+kept online only are left alone, and on a network drive only the file you click
+is read, never one you pass with the arrow keys. A folder can be listed with everything in it or "This folder only".
 
 Right-click a line or a slice to open its folder, copy its path or save the list
-for a spreadsheet. Saving a list never replaces a file that is already there.
+for a spreadsheet, codecs included. Saving a list never replaces a file that is already there.
+
+### Search
+
+These work in the window and in a terminal, in any mix:
+
+| Type | To find |
+| --- | --- |
+| `harbor interview` | names with both words |
+| `harbor\|market` | names with either word |
+| `*.mov` | names that fit a pattern |
+| `-proxy` | names without the word |
+| `ext:mov,mxf` | these file types |
+| `codec:prores\|dnxhr` | either codec |
+| `size:>1GB` | larger than that |
+| `age:>6m` | not changed for six months |
+| `date:2025-01-31` | changed on that day, or in `date:2025-01` or `date:2025` |
+| `date:2025-01..2025-06` | changed from the first to the last of these, both counted |
+| `date:>2025-06`, `date:<2025` | changed after, or before |
+| `in:name` | in a folder with that name |
+
+There are no spaces around a `|`. In a terminal, put quotes around anything with `|`, `<`,
+`>` or `*` in it.
+
+### Keys
+
+| Key | What it does |
+| --- | --- |
+| Ctrl+F, or Command+F on a Mac | Goes to the search box |
+| Arrow keys | Move through the list, also while you type a search |
+| Enter | Lists a folder, or shows a file in its folder |
+| Alt+Up | Goes up a level |
 
 ## In a terminal
 
@@ -112,7 +152,7 @@ installed in, usually `%LOCALAPPDATA%\Programs\drabscan`: open a terminal there 
 type `.\drabscan` in place of `drabscan`.
 
 ```
-drabscan drives                      list drives, and which have been scanned
+drabscan drives                      list drives, how full they are and which are scanned
 drabscan scan D:\Projects            scan a folder, a drive or a share
 drabscan report                      space by codec, project and age
 drabscan archive 10TB                what to archive to free 10 TB
@@ -122,6 +162,11 @@ drabscan unread                      folders that could not be read
 
 `drabscan help scan` shows the options of a command, here of `scan`. Put `--` before a
 `-word` to search without a word.
+
+Add `--json` to `drives`, `report`, `archive`, `find` or `unread` for an answer that other
+programs can read. Sizes are in bytes and times in universal time. Lists stop at `--limit`
+and say how much they left out. Network drives you never picked are only counted there and not
+named, except in `drives`.
 
 An example with made-up projects:
 
@@ -204,7 +249,7 @@ you used `--data` or set `DRABSCAN_DATA`, delete the `.drabscan` files, `drabsca
 
 Rust and Git are separate programs. Remove them only if nothing else needs them.
 
-The window's typefaces are Inter, Big Shoulders Display and IBM Plex Mono, each under the SIL
+The window's look and the icon are called Sounding, as in measuring depth. The typefaces are Inter, Big Shoulders Display and IBM Plex Mono, each under the SIL
 Open Font License. Their licences are in `window/assets/fonts`.
 
 ## Good to know

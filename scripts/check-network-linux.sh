@@ -67,6 +67,9 @@ check "a second scan opens no media files" '! grep -Eq "openat.*Harbor/.*(mov|mp
 traced report report >"$work/report.txt"
 check "the report touches no share" '! grep -Eq "\"$mnt/(one|two)" "$work/data/report"'
 check "the report names the share it leaves out" 'grep -A3 "not included" "$work/report.txt" | grep -q "$mnt/two" && ! grep -A3 "not included" "$work/report.txt" | grep -q "$mnt/one "'
+traced json report --json >"$work/json.txt"
+check "the report for other programs touches no share" '! grep -Eq "\"$mnt/(one|two)" "$work/data/json"'
+check "and does not name the share that was not picked" 'grep -q "\"format\"" "$work/json.txt" && ! grep -q "$mnt/two" "$work/json.txt"'
 as_user "$program" drives >"$work/after.txt"
 check "the drive list shows one scanned and one not" 'grep -q "mnt/one .*scanned just now" "$work/after.txt" && grep -q "mnt/two .*not scanned" "$work/after.txt"'
 

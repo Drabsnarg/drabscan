@@ -1,5 +1,6 @@
 //! The filter controls of Find, and the sets of them a person keeps.
 
+use drabscan::clock;
 use drabscan::search::{Age, Codec, Filter, Only};
 use drabscan::text;
 use std::io;
@@ -30,6 +31,9 @@ pub struct Narrow {
     pub types: String,
     pub over: String,
     pub under_size: String,
+    /// The first and the last day a file may have been changed on.
+    pub changed_from: String,
+    pub changed_to: String,
     pub codecs: Vec<String>,
     /// Names of rows of the age breakdown.
     pub ages: Vec<String>,
@@ -64,6 +68,13 @@ impl Narrow {
             text::parse_size(typed).map_err(|e| problem = Some(e)).ok()
         };
         let (min_size, max_size) = (bytes(&self.over), bytes(&self.under_size));
+        let (mut from, mut until) = (None, None);
+        if !self.no_files {
+            match span(&self.changed_from, &self.changed_to) {
+                Ok(span) => (from, until) = span,
+                Err(e) => problem = Some(e),
+            }
+        }
         // Types that were typed say more than the button does.
         let kinds = KINDS.iter().enumerate().filter(|(at, _)| self.pressed(*at));
         let kinds = kinds.map(|k| k.1.1).collect::<Vec<_>>().join(" ");
@@ -84,6 +95,8 @@ impl Narrow {
             extensions,
             min_size,
             max_size,
+            from,
+            until,
             codecs: self.codecs.iter().cloned().map(Codec::Is).collect(),
             ages: self.ages.iter().filter_map(|row| Age::of_row(row)).collect(),
             under: self.folders.clone(),
@@ -102,6 +115,14 @@ impl Narrow {
         }
         (filter, problem)
     }
+}
+
+/// Both boxes as one span of time. An empty one leaves its end open.
+fn span(from: &str, to: &str) -> Result<clock::Span, String> {
+    if from.trim().is_empty() && to.trim().is_empty() {
+        return Ok((None, None));
+    }
+    clock::span(&format!("{}..{}", from.trim(), to.trim()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,11 +175,21 @@ fn write(saved: &Saved) -> String {
         &join(&folders),
         &flags,
     ];
-    cells.map(|c| c.replace(['\t', '\r', '\n'], " ")).join("\t")
+    let mut line = cells.map(|c| cell(c)).join("\t");
+    // 1.0.0 passes over lines that are longer, so only those that need it are.
+    if !n.changed_from.is_empty() || !n.changed_to.is_empty() {
+        line += &format!("\t{}\t{}", cell(&n.changed_from), cell(&n.changed_to));
+    }
+    line
+}
+
+fn cell(text: &str) -> String {
+    text.replace(['\t', '\r', '\n'], " ")
 }
 
 fn read(line: &str) -> Option<Saved> {
-    let cells: Vec<_> = line.split('\t').collect();
+    let mut cells: Vec<_> = line.split('\t').collect();
+    let dates = if cells.len() == 12 { cells.split_off(10) } else { vec![""; 2] };
     let [name, text, kind, types, over, under, codec, age, folder, flags] = cells[..] else {
         return None;
     };
@@ -180,6 +211,8 @@ fn read(line: &str) -> Option<Saved> {
             types: types.into(),
             over: over.into(),
             under_size: under.into(),
+            changed_from: dates[0].into(),
+            changed_to: dates[1].into(),
             codecs: each(codec),
             ages: each(age),
             folders: each(folder).into_iter().map(String::into_bytes).collect(),
@@ -221,11 +254,13 @@ pub struct Looks {
     pub shape: Shape,
     pub density: Density,
     pub preview: bool,
+    /// Whether opening the window rescans the drives of this computer.
+    pub refresh: bool,
 }
 
 impl Default for Looks {
     fn default() -> Looks {
-        Looks { shape: Shape::default(), density: Density::default(), preview: true }
+        Looks { shape: Shape::default(), density: Density::default(), preview: true, refresh: true }
     }
 }
 
@@ -244,6 +279,9 @@ pub fn load_looks(folder: &Path) -> Looks {
         if word == "no-preview" {
             looks.preview = false;
         }
+        if word == "no-refresh" {
+            looks.refresh = false;
+        }
     }
     looks
 }
@@ -253,5 +291,32 @@ pub fn store_looks(folder: &Path, looks: Looks) -> io::Result<()> {
     let shape = SHAPES.iter().find(|s| s.0 == looks.shape).map_or("", |s| s.1);
     let density = DENSITIES.iter().find(|d| d.0 == looks.density).map_or("", |d| d.1);
     let preview = if looks.preview { "preview" } else { "no-preview" };
-    std::fs::write(folder.join(LOOKS), format!("{shape} {density} {preview}\n"))
+    let refresh = if looks.refresh { "refresh" } else { "no-refresh" };
+    std::fs::write(folder.join(LOOKS), format!("{shape} {density} {preview} {refresh}\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_filter_keeps_its_dates_and_older_lines_still_read() {
+        let mut saved = read("mine\tharbor\t+2\tmov\t1GB\t\t\t\t\tl").unwrap();
+        assert_eq!(saved.narrow.changed_from, "");
+        // Written as 1.0.0 did, so that it can still read it.
+        assert_eq!(write(&saved).split('\t').count(), 10);
+        saved.narrow.changed_from = "2025-01".into();
+        saved.narrow.changed_to = "2025-06-30".into();
+        assert_eq!(read(&write(&saved)), Some(saved));
+    }
+
+    #[test]
+    fn hiding_the_files_puts_the_dates_aside() {
+        let mut narrow = Narrow { changed_from: "2025".into(), ..Narrow::default() };
+        assert!(narrow.filter().0.from.is_some());
+        narrow.no_files = true;
+        assert!(narrow.filter().0.from.is_none());
+        narrow.changed_to = "soon".into();
+        assert_eq!(narrow.filter().1, None);
+    }
 }

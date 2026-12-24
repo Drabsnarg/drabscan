@@ -47,9 +47,9 @@ cp LICENSE "$docs/copyright"
 
 # The icon the window draws for itself, as on a Mac.
 rustc --edition 2024 -O -o "$work/icon" installer/mac-icon.rs
-"$work/icon" "$work/icons"
-for side in 16 32 128 256 512; do
-    install -D -m 644 "$work/icons/icon_${side}x${side}.png" \
+"$work/icon" "$work/icons" linux
+for side in 16 24 32 48 64 128 256 512; do
+    install -D -m 644 "$work/icons/$side.png" \
         "$stage/usr/share/icons/hicolor/${side}x${side}/apps/$name.png"
 done
 

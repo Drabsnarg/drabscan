@@ -43,20 +43,20 @@ impl Geometry {
 
 /// Branches take these in turn, so neighbours never match.
 const HUES: [[u8; 3]; 7] = [
-    [61, 240, 160],
-    [245, 176, 64],
     [91, 184, 196],
-    [255, 108, 84],
-    [168, 216, 192],
+    [245, 176, 64],
+    [205, 235, 230],
+    [47, 127, 142],
     [236, 229, 210],
     [95, 160, 138],
+    [196, 134, 92],
 ];
 
 pub fn colour(slice: &Slice) -> Color32 {
     let [r, g, b] = match slice.item {
         // The leftovers keep their branch's colour, washed out.
         Item::Rest { .. } if slice.level > 1 => HUES[slice.top % HUES.len()].map(|c| c / 3 + 52),
-        Item::Rest { .. } => [54, 84, 76],
+        Item::Rest { .. } => [45, 78, 92],
         _ => HUES[slice.top % HUES.len()],
     };
     // Fainter further out, and files a little fainter than folders.

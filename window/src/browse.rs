@@ -3,16 +3,18 @@
 
 use crate::app::{Action, App, Pick, menu, shorten};
 use crate::art::{Art, Want};
+use crate::open;
 use crate::saved::{DENSITIES, Density, SHAPES, Shape};
-use crate::theme::{self, CARD, CREAM, DIM, LAMP, LINE, LIVE, MURK, SEA};
-use crate::{open, when};
+use crate::theme::{self, CARD, CREAM, DIM, FOAM, LAMP, LINE, MURK};
+use drabscan::clock as when;
 use drabscan::search::{Hit, Order};
 use drabscan::text::{number, printable, size};
-use drabscan::volumes::is_inside;
+use drabscan::volumes::{Volumes, is_inside};
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Rect, Response, RichText, Role, Sense, Stroke,
-    StrokeKind, Ui, WidgetInfo, pos2, vec2,
+    self, Align2, Color32, CornerRadius, FontId, Key, Modifiers, Rect, Response, RichText, Role,
+    Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
+use std::time::Duration;
 
 /// The file types whose first lines are worth showing.
 const TEXT: &str = "txt md log csv json xml yaml yml toml ini cfg conf rs py js ts html htm css \
@@ -67,8 +69,17 @@ impl<'a> Told<'a> {
     }
 }
 
-fn far(told: &Told, networks: &[Vec<u8>]) -> bool {
-    networks.iter().any(|root| is_inside(&told.hit.path, root))
+/// What was a network drive when scanned, and what is one now.
+struct Networks {
+    roots: Vec<Vec<u8>>,
+    volumes: Volumes,
+}
+
+/// Whether an item is on a network drive, as far as the window knows. The
+/// thread that reads asks the system once more.
+fn far(told: &Told, networks: &Networks) -> bool {
+    networks.roots.iter().any(|root| is_inside(&told.hit.path, root))
+        || open::system_path(&told.hit.path).is_some_and(|p| networks.volumes.is_network(&p))
 }
 
 /// Whether the item has an icon of its own rather than the one for its kind.
@@ -82,7 +93,7 @@ fn carries_own_icon(name: &str, extension: &str, folder: bool, mac: bool) -> boo
 }
 
 /// The icon for a hit, or a plain drawing of one while there is none.
-fn icon(ui: &Ui, art: &mut Art, told: &Told, rect: Rect, networks: &[Vec<u8>]) {
+fn icon(ui: &Ui, art: &mut Art, told: &Told, rect: Rect, networks: &Networks) {
     // Shortcuts are left to the system's plain icon: theirs may point anywhere.
     let mac = cfg!(target_os = "macos");
     let own = carries_own_icon(&told.name, &told.extension, told.is_folder(), mac)
@@ -124,13 +135,13 @@ fn drawn(ui: &Ui, told: &Told, rect: Rect) {
         painter.rect_stroke(
             sheet,
             CornerRadius::same(2),
-            Stroke::new(1.0, SEA),
+            Stroke::new(1.0, FOAM),
             StrokeKind::Inside,
         );
         if side > 28.0 {
             let font = FontId::monospace(side * 0.18);
             let short: String = told.extension.chars().take(4).collect();
-            painter.text(sheet.center(), Align2::CENTER_CENTER, short.to_uppercase(), font, SEA);
+            painter.text(sheet.center(), Align2::CENTER_CENTER, short.to_uppercase(), font, FOAM);
         }
     }
 }
@@ -190,8 +201,32 @@ fn back(ui: &Ui, rect: Rect, response: &Response, chosen: bool, striped: bool) {
     }
     if chosen {
         let bar = Rect::from_min_size(rect.min, vec2(3.0, rect.height()));
-        ui.painter().rect_filled(bar, CornerRadius::same(2), LIVE);
+        ui.painter().rect_filled(bar, CornerRadius::same(2), LAMP);
     }
+}
+
+/// What a double click or Enter does: a folder is listed, a file shown in its
+/// folder.
+fn enter(path: &[u8], folder: bool) -> Action {
+    if folder {
+        Action::List(Box::new(Pick::Folder(path.to_vec())))
+    } else {
+        Action::Reveal(path.to_vec(), false)
+    }
+}
+
+/// The box that a name is typed in.
+pub(crate) fn search_box() -> egui::Id {
+    egui::Id::unique("search box")
+}
+
+/// Scrolls until row `bring` is in view. `ui` starts at row `first`.
+fn bring_into_view(ui: &Ui, bring: Option<usize>, first: usize, height: f32) {
+    let Some(row) = bring else { return };
+    let step = height + ui.spacing().item_spacing.y;
+    let top = ui.max_rect().top() + (row as f32 - first as f32) * step;
+    let line = Rect::from_min_size(pos2(ui.max_rect().left(), top), vec2(1.0, height));
+    ui.scroll_to_rect_animation(line, None, egui::style::ScrollAnimation::none());
 }
 
 /// What a click on an item does, whatever shape it is drawn in.
@@ -202,11 +237,7 @@ fn answer(response: Response, told: &Told, actions: &mut Vec<Action>) {
         actions.push(Action::Choose(told.hit.path.clone()));
     }
     if response.double_clicked() {
-        actions.push(if told.is_folder() {
-            Action::List(Box::new(Pick::Folder(told.hit.path.clone())))
-        } else {
-            Action::Reveal(told.hit.path.clone(), false)
-        });
+        actions.push(enter(&told.hit.path, told.is_folder()));
     }
     let tip = format!("{}\n{}", told.name, told.folder);
     let response = response.on_hover_text(tip);
@@ -265,6 +296,75 @@ impl App {
         });
     }
 
+    /// Moves the choice by the arrow keys. Down from no choice is the first line.
+    fn step(&mut self, by: isize) {
+        let Some(found) = &self.found else { return };
+        let Some(last) = found.hits.len().checked_sub(1) else { return };
+        let now = self.chosen.as_ref().and_then(|c| found.hits.iter().position(|h| &h.path == c));
+        let next = match now.map(|at| at.checked_add_signed(by)) {
+            None => 0,
+            // From the top row of a grid there is no way up.
+            Some(None) => now.unwrap_or(0),
+            Some(Some(next)) => next.min(last),
+        };
+        self.chosen = Some(found.hits[next].path.clone());
+        self.bring = Some(next);
+        self.moved = Some(self.back.ctx.input(|i| i.time));
+    }
+
+    /// The keys of the list. Another box that is being typed in keeps its keys.
+    pub(crate) fn keys(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let focused = ui.memory(|m| m.focused());
+        let typing = focused == Some(search_box());
+        if !(typing || focused.is_none()) || egui::Popup::is_any_open(ui.ctx()) {
+            return;
+        }
+        let pressed = |modifiers, key| ui.input_mut(|i| i.consume_key(modifiers, key));
+        if pressed(Modifiers::ALT, Key::ArrowUp) {
+            actions.push(Action::Up);
+            return;
+        }
+        let across = self.across as isize;
+        let mut by = Vec::new();
+        for (key, step) in [(Key::ArrowDown, across), (Key::ArrowUp, -across)] {
+            if pressed(Modifiers::NONE, key) {
+                by.push(step);
+            }
+        }
+        // In the search box these two move the cursor.
+        if across > 1 && !typing {
+            for (key, step) in [(Key::ArrowRight, 1), (Key::ArrowLeft, -1)] {
+                if pressed(Modifiers::NONE, key) {
+                    by.push(step);
+                }
+            }
+        }
+        let chosen = self.chosen_hit();
+        if let Some(hit) = &chosen
+            && pressed(Modifiers::NONE, Key::Enter)
+        {
+            actions.push(enter(&hit.path, hit.size.is_none()));
+        }
+        for step in by {
+            self.step(step);
+        }
+    }
+
+    /// Whether the preview may read the chosen file. One on a network drive is
+    /// read only after a click on it. With the keys, one on this computer is
+    /// read when they have rested on it for a moment.
+    fn may_read(&self, ui: &Ui, far: bool) -> bool {
+        if far {
+            return self.moved.is_none();
+        }
+        const REST: f64 = 0.3;
+        let since = self.moved.map_or(REST, |moved| ui.input(|i| i.time) - moved);
+        if since < REST {
+            ui.ctx().request_repaint_after(Duration::from_secs_f64(REST - since));
+        }
+        since >= REST
+    }
+
     fn chosen_hit(&self) -> Option<Hit> {
         let chosen = self.chosen.as_ref()?;
         self.found.as_ref()?.hits.iter().find(|h| &h.path == chosen).cloned()
@@ -311,6 +411,8 @@ impl App {
         ui.painter().hline(head.x_range(), head.bottom(), Stroke::new(1.0, LINE));
 
         let networks = self.networks();
+        self.across = 1;
+        let bring = self.bring.take();
         let Some(found) = &self.found else { return };
         let (art, chosen) = (&mut self.art, &self.chosen);
         let body = FontId::proportional(13.0);
@@ -320,6 +422,7 @@ impl App {
             height,
             found.hits.len(),
             |ui, shown| {
+                bring_into_view(ui, bring, shown.start, height);
                 for at in shown {
                     let told = Told::of(&found.hits[at]);
                     let (rect, response) =
@@ -336,7 +439,7 @@ impl App {
                     let fits = (folder.width() / 6.4) as usize;
                     let place = shorten(&told.folder, fits);
                     line(ui, folder, &place, FontId::proportional(12.0), DIM, false);
-                    line(ui, bytes, &told.bytes(), small.clone(), SEA, true);
+                    line(ui, bytes, &told.bytes(), small.clone(), FOAM, true);
                     let when = when::file(told.hit.modified);
                     line(ui, modified, &when, small.clone(), DIM, false);
                     let mut about = told.kind();
@@ -364,11 +467,14 @@ impl App {
         let width = ui.available_width() - 14.0;
         let across = ((width / (cell.x + 6.0)) as usize).max(1);
         let cell = vec2(width / across as f32 - 6.0, cell.y);
+        self.across = across;
+        let bring = self.bring.take().map(|at| at / across);
         let (art, chosen) = (&mut self.art, &self.chosen);
         egui::ScrollArea::vertical()
             .id_salt(if tiles { "tiles" } else { "icons" })
             .auto_shrink(false)
             .show_rows(ui, cell.y, found.hits.len().div_ceil(across), |ui, rows| {
+                bring_into_view(ui, bring, rows.start, cell.y);
                 for row in rows {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -411,15 +517,18 @@ impl App {
             });
     }
 
-    /// The drives that were network drives when scanned.
-    fn networks(&self) -> Vec<Vec<u8>> {
+    fn networks(&self) -> Networks {
         let scans = self.data.iter().flat_map(|d| d.scans.iter());
-        scans.filter(|s| s.network).map(|s| s.root.clone()).collect()
+        let roots = scans.filter(|s| s.network).map(|s| s.root.clone()).collect();
+        let volumes = self.data.as_ref().map(|d| d.volumes.clone()).unwrap_or_default();
+        Networks { roots, volumes }
     }
 
     fn preview(&mut self, ui: &mut Ui, hit: &Hit, actions: &mut Vec<Action>) {
         let told = Told::of(hit);
         let networks = self.networks();
+        let clicked = self.moved.is_none();
+        let read = self.may_read(ui, far(&told, &networks));
         egui::ScrollArea::vertical().id_salt("preview scroll").auto_shrink(false).show(ui, |ui| {
             let width = ui.available_width();
             let height = if ui.available_height() > 420.0 { 220.0 } else { 120.0 };
@@ -427,8 +536,8 @@ impl App {
             ui.painter().rect_filled(rect, CornerRadius::same(8), theme::DEEP);
             // Choosing a file is asking to see it, so a network drive is read too.
             let picture = open::system_path(&hit.path)
-                .filter(|_| !told.is_folder() && has(PICTURES, &told.extension))
-                .and_then(|path| self.art.picture(&Want::Picture(path, 640)));
+                .filter(|_| read && !told.is_folder() && has(PICTURES, &told.extension))
+                .and_then(|path| self.art.picture(&Want::Picture(path, 640, clicked)));
             match picture {
                 Some(texture) => fitted(ui, &texture, rect.shrink(6.0)),
                 None => {
@@ -465,10 +574,15 @@ impl App {
                     actions.push(Action::Copy(printable(&hit.path)));
                 }
             });
-            if !told.is_folder()
+            if !read && far(&told, &networks) && !told.is_folder() {
+                let words = "On a network drive. Click the file to see a preview.";
+                ui.label(RichText::new(words).color(DIM).small());
+            }
+            if read
+                && !told.is_folder()
                 && has(TEXT, &told.extension)
                 && let Some(path) = open::system_path(&hit.path)
-                && let Some(start) = self.art.text(&Want::Text(path))
+                && let Some(start) = self.art.text(&Want::Text(path, clicked))
             {
                 ui.separator();
                 let start: String = start.lines().take(60).collect::<Vec<_>>().join("\n");
@@ -483,13 +597,13 @@ fn has(list: &str, extension: &str) -> bool {
 }
 
 /// A picture of the file where there is one to be had quickly, else its icon.
-fn thumbnail(ui: &Ui, art: &mut Art, told: &Told, rect: Rect, networks: &[Vec<u8>]) {
+fn thumbnail(ui: &Ui, art: &mut Art, told: &Told, rect: Rect, networks: &Networks) {
     // A grid would read hundreds of files, which a network drive is spared.
     if !far(told, networks)
         && !told.is_folder()
         && has(PICTURES, &told.extension)
         && let Some(path) = open::system_path(&told.hit.path)
-        && let Some(texture) = art.picture(&Want::Picture(path, 144))
+        && let Some(texture) = art.picture(&Want::Picture(path, 144, false))
     {
         fitted(ui, &texture, rect);
         return;

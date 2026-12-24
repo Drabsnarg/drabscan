@@ -1,6 +1,7 @@
 //! Writes the icon the window draws for itself as the PNG pictures that
 //! `iconutil` turns into a Mac `.icns` file. `scripts/build-mac.sh` builds this
-//! with `rustc` alone and runs it: `mac-icon <folder>.iconset`.
+//! with `rustc` alone and runs it: `mac-icon <folder>.iconset`. With `linux`
+//! after that it writes the sizes a Linux desktop looks for instead.
 
 #[allow(dead_code)]
 #[path = "../window/src/icon.rs"]
@@ -11,10 +12,17 @@ use std::path::PathBuf;
 fn main() -> std::io::Result<()> {
     let folder = PathBuf::from(std::env::args_os().nth(1).expect("the iconset folder"));
     std::fs::create_dir_all(&folder)?;
+    if std::env::args_os().nth(2).is_some_and(|word| word == "linux") {
+        for side in [16u32, 24, 32, 48, 64, 128, 256, 512] {
+            std::fs::write(folder.join(format!("{side}.png")), png(side, &icon::pixels(side)))?;
+        }
+        return Ok(());
+    }
     for side in [16u32, 32, 128, 256, 512] {
         for (scale, mark) in [(1, ""), (2, "@2x")] {
             let name = format!("icon_{side}x{side}{mark}.png");
-            std::fs::write(folder.join(name), png(side * scale, &icon::pixels(side * scale)))?;
+            let size = side * scale;
+            std::fs::write(folder.join(name), png(size, &icon::mac_pixels(size)))?;
         }
     }
     Ok(())

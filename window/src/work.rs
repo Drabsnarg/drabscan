@@ -10,7 +10,7 @@ use drabscan::report::{self, Gaps, Row, Selection};
 use drabscan::scan::Progress;
 use drabscan::search::{Filter, Hit, Order, Query, Top};
 use drabscan::text::{self, age, count, number, printable, size};
-use drabscan::volumes::Volumes;
+use drabscan::volumes::{Volumes, stored_path};
 use eframe::egui;
 use std::io::Write;
 use std::path::PathBuf;
@@ -29,9 +29,22 @@ pub struct Data {
     pub projects: Vec<Row>,
     pub ages: Vec<Row>,
     pub drives: Vec<DriveRow>,
+    /// The drives as they were when this was read.
+    pub volumes: Volumes,
+    /// Scans of places that are on none of those drives.
+    pub elsewhere: Vec<Elsewhere>,
+    /// Folders that may be brought up to date without being asked for.
+    pub refreshable: Vec<PathBuf>,
     pub gaps: Gaps,
     pub unread: Vec<(Vec<u8>, String)>,
     pub problems: Vec<String>,
+}
+
+/// A scan of a share picked by its address, or of a disk that is not connected.
+pub struct Elsewhere {
+    pub path: PathBuf,
+    pub network: bool,
+    pub scanned_at: i64,
 }
 
 /// Everything that decides what a search answers.
@@ -124,10 +137,19 @@ fn read(store: &Store) -> Data {
         projects: report::by_project(&selection, 1),
         ages: report::by_age(&selection, now),
         drives: job::drive_list(&scans, &volumes),
+        elsewhere: job::off_list(&scans, &volumes)
+            .into_iter()
+            .filter_map(|i| {
+                let (network, scanned_at) = (i.network, i.scanned_at);
+                Some(Elsewhere { path: stored_path(&i.typed)?, network, scanned_at })
+            })
+            .collect(),
+        refreshable: job::refreshable(&scans, &volumes),
         gaps,
         unread,
         problems,
         scans: scans.clone(),
+        volumes,
     }
 }
 
@@ -205,7 +227,8 @@ pub enum Export {
     Search(Arc<Vec<Index>>, Box<Criteria>),
 }
 
-pub const HEADERS: [&str; 5] = ["Name", "Path", "Bytes", "Modified", "Details"];
+/// New columns go at the end, so that a sheet made for the old ones still works.
+pub const HEADERS: [&str; 6] = ["Name", "Path", "Bytes", "Modified", "Details", "Codec"];
 
 /// A drive as its own label and letter say it, such as `Media (E:\)`.
 fn drive_name(root: &[u8]) -> String {
@@ -260,7 +283,7 @@ pub fn file_name(places: &[Vec<u8>], now: i64) -> String {
     if places.is_empty() || places.chars().count() > 60 {
         places = "all drives".into();
     }
-    let when = crate::when::local(now).replace(':', "");
+    let when = drabscan::clock::local(now).replace(':', "");
     format!("drabscan {places} {when}.csv")
 }
 
@@ -278,7 +301,7 @@ pub fn save(export: Export, places: Vec<Vec<u8>>, to: PathBuf, back: Back) {
         };
         let drives = places.iter().map(|p| drive_name(p)).collect::<Vec<_>>().join("; ");
         let head = [
-            vec!["Saved".to_string(), crate::when::local(text::now())],
+            vec!["Saved".to_string(), drabscan::clock::local(text::now())],
             Vec::new(),
             HEADERS.map(str::to_string).to_vec(),
         ];
@@ -294,7 +317,14 @@ fn hit_cells(hit: &Hit, now: i64) -> Vec<String> {
     let bytes = hit.size.or(hit.holds).map_or(String::new(), |s| s.to_string());
     let details = [Some(hit_details(hit, now)), less_room(hit)];
     let details = details.into_iter().flatten().filter(|d| !d.is_empty()).collect::<Vec<_>>();
-    vec![name, path, bytes, crate::when::file(hit.modified), details.join(", ")]
+    vec![
+        name,
+        path,
+        bytes,
+        drabscan::clock::file(hit.modified),
+        details.join(", "),
+        hit.codec.clone(),
+    ]
 }
 
 pub fn hit_details(hit: &Hit, now: i64) -> String {
@@ -314,6 +344,8 @@ pub fn less_room(hit: &Hit) -> Option<String> {
 pub struct Scan {
     pub paths: Vec<PathBuf>,
     pub replace: bool,
+    /// Nobody asked for it: see `Request::refresh`.
+    pub refresh: bool,
     pub cancel: Arc<AtomicBool>,
 }
 
@@ -331,6 +363,7 @@ pub fn scan(store: Store, scan: Scan, back: Back) {
                 readers: None,
                 replace: scan.replace,
                 cancel: Some(&scan.cancel),
+                refresh: scan.refresh,
             };
             // A window has no use for every step, only for a few each second.
             let mut events = |event| back.send(Message::Scan(event));

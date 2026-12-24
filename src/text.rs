@@ -116,14 +116,17 @@ pub fn count(n: u64, thing: &str) -> String {
     format!("{} {thing}{}", number(n), if n == 1 { "" } else { "s" })
 }
 
+/// Whether a letter would recolour or clear a terminal, or turn text around.
+/// All of them fit in four hexadecimal digits.
+pub(crate) fn steers(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
 /// A name that is safe to print. A file name may hold anything, including
 /// codes that would recolour or clear the terminal.
 pub fn printable(name: &[u8]) -> String {
-    let hidden = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-    };
-    String::from_utf8_lossy(name).replace(hidden, "\u{FFFD}")
+    String::from_utf8_lossy(name).replace(steers, "\u{FFFD}")
 }
 
 #[cfg(test)]

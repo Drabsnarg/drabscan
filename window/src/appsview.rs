@@ -5,7 +5,7 @@ use crate::apps::{Control, How, InstalledApp, Outcome};
 use crate::art::{Art, Want};
 use crate::history::{self, Entry};
 use crate::theme::{CARD, DIM, LAMP, LIVE};
-use crate::when;
+use drabscan::clock as when;
 use drabscan::text::{count, size};
 use eframe::egui::{self, CornerRadius, RichText, Ui, vec2};
 use std::cmp::Reverse;
