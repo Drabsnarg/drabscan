@@ -191,3 +191,12 @@ text preview or asks for a file's own icon, so an iCloud-only file should no lon
 looking at it. `scripts/test.ps1` passed in PowerShell 5.1 and 7, and clippy was clean for Windows and
 `x86_64-apple-darwin`. The Mac-only test has not run, the download itself has not been tried on a Mac,
 and no second session has reviewed it. Not pushed.
+
+## 0.4.2
+
+A second Claude session reviewed the Mac online-only change and passed it: the window reads file
+contents only for the text preview and a file's own icon, and both now check the flag first. It has
+still not met a real iCloud file. One small case remains untried: an app whose own icon file is
+online only, while the app's folder is not, might download that file.
+
+The Windows setup is now built and install-tested on GitHub by the "Windows setup" workflow.

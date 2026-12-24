@@ -792,7 +792,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "drabscan"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "clap",
  "crc32fast",
@@ -803,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "drabscan-window"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "drabscan",
  "eframe",

@@ -1,7 +1,7 @@
 name: Mac app
 on:
   push:
-    branches: [claude/drabscan-release]
+    branches: [claude/drabscan-release, claude/project-thread-xcqtem]
   workflow_dispatch:
 permissions:
   contents: read

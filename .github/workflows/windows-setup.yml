@@ -1,0 +1,43 @@
+name: Windows setup
+on:
+  push:
+    branches: [claude/drabscan-release, claude/project-thread-xcqtem]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  setup:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Inno Setup 7.1.1
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download is-7_1_1 -R jrsoftware/issrc -p 'innosetup-*.exe' -D "$env:RUNNER_TEMP\inno"
+          $setup = @(Get-ChildItem "$env:RUNNER_TEMP\inno\*.exe")[0].FullName
+          if ((Get-AuthenticodeSignature $setup).Status -ne 'Valid') { throw 'Inno Setup is not signed as expected' }
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER' -Wait -PassThru
+          if ($p.ExitCode) { throw "Inno Setup install failed: $($p.ExitCode)" }
+      - name: Install and uninstall test, Windows PowerShell 5.1
+        shell: powershell
+        run: ./scripts/test-installer.ps1
+      - name: Install and uninstall test, PowerShell 7
+        shell: pwsh
+        run: ./scripts/test-installer.ps1
+      - name: Build the setup
+        shell: pwsh
+        run: |
+          $setup = @(./scripts/build-installer.ps1)[-1]
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+          "$hash  $(Split-Path $setup -Leaf)" | Set-Content "$setup.sha256"
+          Get-Content "$setup.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: drabscan-windows
+          path: |
+            dist/drabscan-setup-*.exe
+            dist/drabscan-setup-*.exe.sha256
+          if-no-files-found: error
