@@ -191,6 +191,11 @@ impl AppsView {
                         publisher => publisher,
                     };
                     ui.label(format!("• {}  {}  ·  {by}", app.name, app.version));
+                    let runs = app.how.runs();
+                    if !runs.is_empty() {
+                        let words = RichText::new(format!("Runs: {runs}")).small().color(DIM);
+                        ui.indent(&app.key, |ui| ui.add(egui::Label::new(words).wrap()));
+                    }
                 }
             });
             if yes {

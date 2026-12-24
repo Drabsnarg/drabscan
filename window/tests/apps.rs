@@ -88,6 +88,7 @@ fn ticked_apps_are_uninstalled_only_after_a_yes_and_each_result_is_said() {
     click(&mut window, "Broken");
     click(&mut window, "Uninstall 3 apps…");
     window.get_by_label("• Paint Demo  1.0  ·  Example Co");
+    assert_eq!(window.query_all_by_label("Runs: made-up").count(), 3);
     click(&mut window, "Cancel");
     assert!(apps.ran.lock().unwrap().is_empty(), "nothing runs without a yes");
 
@@ -186,6 +187,47 @@ fn what_happened_is_said_truthfully() {
 
 /// A registry entry can be rewritten between listing it and saying yes. What
 /// was listed is what was agreed to, so nothing else may run.
+/// `reg` is found in Windows' own folder, and not wherever drabscan was started.
+#[cfg(windows)]
+#[test]
+fn an_uninstaller_named_without_its_folder_is_windows_own() {
+    use drabscan_window::apps::System;
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+
+    let root = format!(r"Software\drabscan-test-bare-{}", std::process::id());
+    let user = RegKey::predef(HKEY_CURRENT_USER);
+    let (entry, _) = user.create_subkey(format!(r"{root}\paint")).unwrap();
+    entry.set_value("DisplayName", &"Paint Demo").unwrap();
+    let remove = format!(r#"reg delete "HKCU\{root}\paint" /f"#);
+    entry.set_value("UninstallString", &remove).unwrap();
+    let system = System::under(&root);
+    let (apps, _) = system.list();
+    let result = apps.first().map(|app| (system.uninstall(app), system.present(app)));
+    user.delete_subkey_all(&root).unwrap();
+    assert_eq!(result, Some((Ok(()), false)));
+}
+
+#[cfg(windows)]
+#[test]
+fn an_uninstaller_that_does_not_say_where_it_is_is_not_looked_for() {
+    use drabscan_window::apps::System;
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+
+    let root = format!(r"Software\drabscan-test-lost-{}", std::process::id());
+    let user = RegKey::predef(HKEY_CURRENT_USER);
+    let (entry, _) = user.create_subkey(format!(r"{root}\paint")).unwrap();
+    entry.set_value("DisplayName", &"Paint Demo").unwrap();
+    entry.set_value("UninstallString", &"made-up-remover.exe /S").unwrap();
+    let system = System::under(&root);
+    let (apps, _) = system.list();
+    let result = apps.first().map(|app| system.uninstall(app));
+    user.delete_subkey_all(&root).unwrap();
+    let said = result.unwrap().unwrap_err();
+    assert!(said.contains("does not say where made-up-remover.exe is"), "{said}");
+}
+
 #[cfg(windows)]
 #[test]
 fn an_entry_that_changed_since_it_was_listed_is_not_run() {

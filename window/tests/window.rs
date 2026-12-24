@@ -84,6 +84,21 @@ fn a_scan_fills_the_ring_and_the_lists() {
     window.get_by_label_contains("ProRes");
 }
 
+/// Two names of one file, so that the list is the same on every system.
+#[test]
+fn a_file_that_takes_less_room_than_its_length_is_explained() {
+    let s = Setup::new();
+    let second = s.media().join("Night Market/again.mov");
+    fs::hard_link(s.media().join("Harbor Film/a.mov"), second).unwrap();
+    let mut window = s.scanned();
+    window.state_mut().show(Tab::Project);
+    window.run_steps(2);
+    window.get_by_label_contains("full length");
+    window.state_mut().show(Tab::LeftOut);
+    window.run_steps(2);
+    window.get_by_label_contains("not in the total");
+}
+
 #[test]
 fn typing_a_name_finds_it() {
     let s = Setup::new();

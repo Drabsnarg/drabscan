@@ -7,6 +7,7 @@ pub mod log;
 pub mod map;
 pub mod media;
 pub mod report;
+mod room;
 pub mod scan;
 pub mod search;
 pub mod text;

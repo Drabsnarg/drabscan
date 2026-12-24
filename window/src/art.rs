@@ -163,6 +163,13 @@ fn beginning(path: &std::path::Path) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// Whether a Mac's file flags say the contents are not on this disk, as iCloud
+/// leaves them to save space (`SF_DATALESS`).
+#[cfg(any(test, target_os = "macos"))]
+fn dataless(flags: u32) -> bool {
+    flags & 0x4000_0000 != 0
+}
+
 #[cfg(windows)]
 mod system {
     use super::Pixels;
@@ -349,9 +356,13 @@ mod system {
     const SIDE: usize = 96;
 
     pub fn start() {}
-    pub fn online_only(_: &Path) -> bool {
-        false
+
+    /// Reading such a file would download it.
+    pub fn online_only(path: &Path) -> bool {
+        use std::os::macos::fs::MetadataExt;
+        std::fs::metadata(path).is_ok_and(|m| super::dataless(m.st_flags()))
     }
+
     pub fn picture(_: &Path, _: u32) -> Option<Pixels> {
         None
     }
@@ -374,6 +385,9 @@ mod system {
     /// The icon of an app or a file, which reads that item.
     pub fn own(path: &Path) -> Option<Pixels> {
         std::fs::symlink_metadata(path).ok()?;
+        if online_only(path) {
+            return None;
+        }
         let path = path.to_str()?;
         autoreleasepool(|_| {
             drawn(&NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path)))
@@ -449,6 +463,12 @@ mod tests {
     }
 
     #[test]
+    fn a_file_on_this_disk_is_not_taken_for_an_online_one() {
+        let file = tempfile::NamedTempFile::new().expect("a file");
+        assert!(!system::online_only(file.path()));
+    }
+
+    #[test]
     fn the_system_hands_out_icons_for_files_folders_and_apps() {
         system::start();
         drawn(system::kind("mov", false));
@@ -456,5 +476,16 @@ mod tests {
         drawn(system::kind("", false));
         drawn(system::kind("", true));
         drawn(system::own(std::path::Path::new("/System/Applications/Calculator.app")));
+    }
+}
+
+#[cfg(test)]
+mod dataless_tests {
+    #[test]
+    fn a_mac_file_without_its_contents_is_known_by_its_flag() {
+        assert!(super::dataless(0x4000_0000));
+        assert!(super::dataless(0x4000_0020));
+        assert!(!super::dataless(0));
+        assert!(!super::dataless(0x20));
     }
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds drabscan.app and the drabscan command, each for Intel and Apple silicon
-# in one file, and puts them in dist/drabscan-<version>-mac.dmg with its SHA-256.
+# in one file, and an installer for them: dist/drabscan-<version>-mac.pkg, with its SHA-256.
 # Runs on a Mac with Rust (rustup), the Xcode command line tools and PowerShell 7.
 # The programs are signed ad hoc, not with a developer certificate.
 set -euo pipefail
@@ -29,8 +29,9 @@ for target in "${targets[@]}"; do
 done
 
 work="$repo/target/mac"
-stage="$work/dmg"
-app="$stage/drabscan.app"
+stage="$work/root"
+app="$stage/Applications/drabscan.app"
+remover="$stage/Applications/Uninstall drabscan.app"
 rm -rf "$work"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
@@ -40,13 +41,13 @@ universal() { # <program> <where to put it>
     lipo "$2" -verify_arch x86_64 arm64
 }
 window="$app/Contents/MacOS/drabscan-window"
-command="$stage/drabscan"
+command="$app/Contents/MacOS/drabscan"
 universal drabscan-window "$window"
 universal drabscan "$command"
 
 # The same check as for Windows, told where the home folder is.
 USERPROFILE="$HOME" pwsh -NoProfile -Command \
-    "\$ErrorActionPreference = 'Stop'; ./scripts/check-built-paths.ps1 -Path 'target/mac/dmg/drabscan.app/Contents/MacOS/drabscan-window', 'target/mac/dmg/drabscan'"
+    "\$ErrorActionPreference = 'Stop'; ./scripts/check-built-paths.ps1 -Path 'target/mac/root/Applications/drabscan.app/Contents/MacOS/drabscan-window', 'target/mac/root/Applications/drabscan.app/Contents/MacOS/drabscan'"
 
 # The notices script lists what is built for Windows. A copy of it, one folder
 # below the top like the original, lists what is built for the Mac. The copy
@@ -65,7 +66,6 @@ pwsh -NoProfile -File target/third-party-notices-mac.ps1 -OutFile "$notices"
 cat installer/mac-mit-notice.txt >> "$notices"
 
 cp LICENSE "$notices" "$app/Contents/Resources/"
-cp LICENSE "$notices" "$stage/"
 
 rustc --edition 2024 -O -o "$work/mac-icon" installer/mac-icon.rs
 "$work/mac-icon" "$work/drabscan.iconset"
@@ -95,25 +95,37 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 plutil -lint "$app/Contents/Info.plist"
 
-# Joining the two builds needs a new signature. The app is signed last, as a
-# whole, after everything inside it is in place.
-codesign --force --sign - "$command"
-codesign --force --sign - "$app"
-codesign --verify --strict --verbose=2 "$command"
-codesign --verify --deep --strict --verbose=2 "$app"
+# "Uninstall drabscan", which sits beside the app.
+osacompile -o "$remover" installer/mac/uninstall.applescript
+cp installer/mac/uninstall.sh "$remover/Contents/Resources/"
+cp "$app/Contents/Resources/drabscan.icns" "$remover/Contents/Resources/applet.icns"
+plutil -replace CFBundleIdentifier -string io.github.drabsnarg.drabscan.uninstall "$remover/Contents/Info.plist"
 
-# Both programs must at least start on this computer.
+# Joining the two builds needs a new signature. An app is signed last, as a
+# whole, after everything inside it is in place.
+for signed in "$command" "$app" "$remover"; do
+    codesign --force --sign - "$signed"
+    codesign --verify --deep --strict --verbose=2 "$signed"
+done
+
+# The command must at least start on this computer.
 "$command" --version
 
-ln -s /Applications "$stage/Applications"
-mkdir -p dist
-dmg="drabscan-$version-mac.dmg"
-# hdiutil now and then finds the disk busy on a shared build machine.
-for attempt in 1 2 3; do
-    hdiutil create -volname drabscan -srcfolder "$stage" -format UDZO -ov "dist/$dmg" && break
-    [ "$attempt" -lt 3 ] || exit 1
-    sleep 10
+# Without this, the installer would look for a copy of the app that was moved
+# elsewhere and update that one.
+pkgbuild --analyze --root "$stage" "$work/components.plist"
+for at in 0 1; do
+    plutil -replace "$at.BundleIsRelocatable" -bool NO "$work/components.plist"
 done
-hdiutil verify "dist/$dmg"
-(cd dist && shasum -a 256 "$dmg" > "$dmg.sha256" && cat "$dmg.sha256")
-echo "$repo/dist/$dmg"
+pkgbuild --root "$stage" --scripts installer/mac/scripts --component-plist "$work/components.plist" --ownership recommended \
+    --identifier io.github.drabsnarg.drabscan --version "$version" --install-location / \
+    "$work/drabscan-component.pkg"
+
+mkdir -p "$work/pages" dist
+cp installer/mac/welcome.txt "$work/pages/"
+cp LICENSE "$work/pages/LICENSE.txt"
+pkg="drabscan-$version-mac.pkg"
+productbuild --distribution installer/mac/distribution.xml --resources "$work/pages" \
+    --package-path "$work" "dist/$pkg"
+(cd dist && shasum -a 256 "$pkg" > "$pkg.sha256" && cat "$pkg.sha256")
+echo "$repo/dist/$pkg"

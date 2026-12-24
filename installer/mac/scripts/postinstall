@@ -1,0 +1,6 @@
+#!/bin/sh
+# Lets a terminal find the drabscan command, which is inside the app. This is not
+# in the package itself, because the installer would then also set the owner of
+# /usr/local/bin, which on many Macs is the person's own, for Homebrew.
+/bin/mkdir -p /usr/local/bin
+/bin/ln -sfn /Applications/drabscan.app/Contents/MacOS/drabscan /usr/local/bin/drabscan

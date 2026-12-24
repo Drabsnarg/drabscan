@@ -1,0 +1,9 @@
+This installs drabscan, which shows what is using your disk space.
+
+It puts three things on this Mac:
+
+  drabscan, in Applications
+  Uninstall drabscan, in Applications
+  a link in /usr/local/bin, so that Terminal finds the drabscan command
+
+Installing a newer version over an older one keeps your saved scans.

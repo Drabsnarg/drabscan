@@ -1,5 +1,55 @@
 # Handoff
 
+## Where it stands: 1.0.0, built and not released (2026-12-24)
+
+Branch `claude/project-thread-9xscl9`, made from 0.4.2. It needs a review by a fresh session, then
+the owner's yes to publish.
+
+What changed since 0.4.2:
+
+- **Sizes are the room files take on the disk** (`src/room.rs`, `Files::take_less`, `Index::length`).
+  Online-only files count as 0, sparse and compressed ones for what is stored, and a file with several
+  hard links once, under the first of its paths in the alphabet. `Files::size` holds that number, so
+  every total, sort and `size:` filter goes by it; the full length is kept only for files where it
+  differs. Network drives still count full lengths, on purpose: some servers report 0 blocks.
+- **Saved scans have a new layout (5).** Layout 4 still opens, so codecs are reused, and the report and
+  the window ask for a new scan. 0.4.2 cannot open a layout 5 scan.
+- **Apps view:** Windows' own programs are started by full path, and the confirm list shows the command.
+- **Mac:** a `.pkg` with a welcome page and the licence instead of the disk image, and "Uninstall
+  drabscan" beside the app, which can delete the saved scans.
+- **Linux:** a `.deb` for Ubuntu 22.04, Debian 12 and later. It has no licence page: a `.deb` cannot show
+  one without asking questions in a terminal.
+- The README points to the Releases page and has one section about the window.
+
+Worth a close look in the review:
+
+- `src/room.rs` on Windows: the unsafe directory read, and that nothing in it can recall an online file.
+- A local scan on Windows now lists each folder twice, once for the file numbers, and holds about 24
+  bytes a file for them until the listing ends. Neither cost has been measured on a large drive.
+- `installer/mac/uninstall.sh` runs as root and removes three fixed paths.
+- Reading one folder of a scan can show less than the folder holds, when a hard link in it is counted
+  under a name elsewhere. Scanning a folder inside an older scan again can count such a file twice.
+
+A fresh session reviewed c03d0c5 on 2026-12-24 and found no safety problem on Windows or Linux. Its one
+medium point was that the Mac package would have changed the owner of `/usr/local/bin`; the command is now
+inside the app, linked by `installer/mac/scripts/postinstall`, and the package test compares owners. A
+program that an uninstall command names without its folder is run only if it is Windows' own.
+
+Not tried by hand, by anyone:
+
+- 1.0.0 on a real Windows PC or Mac. GitHub's machines install, start and remove it.
+- "Uninstall drabscan" by its own window. The script it runs is tested; the questions it asks are not.
+- Moving an app to the Trash on a Mac; on Windows an uninstaller that asks for an administrator, and
+  removing a Store app.
+- A real OneDrive or iCloud online-only file, and a real network share since 0.3.1.
+- WinDirStat beside it. Until then, no speed claims.
+
+Release steps, after the yes: tag the reviewed commit `v1.0.0`, attach the three files from the "Windows
+setup", "Mac app" and "Linux package" runs of that commit with their SHA-256, and publish it as a full
+release. Then make that code the default branch.
+
+# Earlier work, oldest first
+
 Release 1, the media report. Written 2026-12-22.
 
 ## Done
@@ -183,3 +233,20 @@ reviewed by a second session. No thumbnails on a Mac yet. App removal on a Mac i
 
 The version that carries the Mac icon change above. The README now says the Mac download has had a short
 first try on a real Mac. The icon change has not been looked at on a real Mac.
+
+## Mac online-only files (branch `claude/drabscan-icloud`, after 0.4.1)
+
+The window on a Mac now checks the same flag as the scan (`SF_DATALESS`) before it reads a file for the
+text preview or asks for a file's own icon, so an iCloud-only file should no longer be downloaded by
+looking at it. `scripts/test.ps1` passed in PowerShell 5.1 and 7, and clippy was clean for Windows and
+`x86_64-apple-darwin`. The Mac-only test has not run, the download itself has not been tried on a Mac,
+and no second session has reviewed it. Not pushed.
+
+## 0.4.2
+
+A second Claude session reviewed the Mac online-only change and passed it: the window reads file
+contents only for the text preview and a file's own icon, and both now check the flag first. It has
+still not met a real iCloud file. One small case remains untried: an app whose own icon file is
+online only, while the app's folder is not, might download that file.
+
+The Windows setup is now built and install-tested on GitHub by the "Windows setup" workflow.

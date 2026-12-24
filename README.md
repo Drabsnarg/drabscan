@@ -4,9 +4,6 @@ Drabscan is a file scanner that shows drive status in a visually intuitive and
 easily navigable way, including NAS drives if selected, alongside a file index
 that can help manage those files.
 
-> **Not here yet:** an installer for Linux, so there you build it yourself. The
-> Mac download is new and has had only a short first try on a real Mac.
-
 It shows what is using your disk space by codec, project and age, on Windows,
 macOS and Linux. It is made with video projects on a NAS or network share in mind.
 
@@ -27,15 +24,30 @@ Answers come from a saved scan, so they do not touch the drive again.
 
 ## Get it
 
-For a Mac there is a disk image, `drabscan-<version>-mac.dmg`, made by the "Mac
-app" run under this repository's Actions tab. It holds the app and the terminal
-command for both Intel and Apple silicon, so nothing else needs installing. Open
-it and drag the drabscan app, not the `drabscan` command beside it, to
-Applications. It is not signed with a paid certificate, so the first
-time macOS blocks it: open System Settings > Privacy & Security and choose Open
-Anyway. To let drabscan read every folder, add it there under Full Disk Access.
+Pick your download on the [Releases page](https://github.com/Drabsnarg/drabscan/releases):
 
-To build it yourself instead:
+| System | Download | Then |
+| --- | --- | --- |
+| Windows 10 and 11, 64-bit | `drabscan-setup-<version>.exe` | Run it and follow the window. It needs no administrator. |
+| macOS 11 or later, Intel and Apple silicon | `drabscan-<version>-mac.pkg` | Open it and follow the window. |
+| Ubuntu 22.04 or later, Debian 12 or later, 64-bit Intel or AMD | `drabscan_<version>_amd64.deb` | Open it with the software installer, or run `sudo apt install ./drabscan_<version>_amd64.deb`. |
+
+**The downloads are not signed**, because nobody has paid Microsoft or Apple to
+vouch for them, so the first time your system objects:
+
+- **Windows** says "Windows protected your PC". Choose More info, then Run anyway.
+- **macOS** says it could not verify the package. Choose Done, open System
+  Settings > Privacy & Security, and choose Open Anyway.
+
+Each release lists the SHA-256 of its files, so you can check that yours is the
+one that was built here. The files are built by this repository's own Actions.
+
+To let drabscan read every folder on a Mac, add it in System Settings > Privacy &
+Security > Full Disk Access.
+
+To update, run the newer download over the installed one. Your scans stay.
+
+### Build it yourself
 
 You need [Rust](https://rust-lang.org/tools/install) 1.95 or later and
 [Git](https://git-scm.com). On Windows, the Rust installer also offers the
@@ -48,43 +60,56 @@ cargo build --release
 ```
 
 That makes two programs in `target/release`, each a single file that needs no
-administrator rights (on Windows their names end in `.exe`):
+administrator rights: `drabscan-window` is the window, and `drabscan` is the same
+thing for a terminal. On Windows their names end in `.exe`.
 
-- `drabscan-window` is the window.
-- `drabscan` is the same thing for a terminal.
+These scripts build the downloads into `dist`:
+
+| Download | Script | Needs, besides Rust |
+| --- | --- | --- |
+| Windows | `powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1` | [Inno Setup](https://jrsoftware.org/isdl.php) |
+| Mac | `bash scripts/build-mac.sh` | Xcode command line tools, PowerShell 7 |
+| Linux | `bash scripts/build-linux.sh` | PowerShell 7 |
 
 ## The window
 
-Open `drabscan-window`. Tick a drive and choose "Scan ticked drives", or choose
-"Scan a folder…". A network drive is read only if you tick it or pick a folder
-on it, and a scan can be cancelled.
+Open drabscan, tick a drive and choose "Scan ticked drives", or choose "Scan a
+folder…". A network drive is read only if you tick it or pick a folder on it, and
+a scan can be cancelled. There are four views: Folders (the ring), Files (lists
+and search), Split (both) and Apps.
 
 - **The ring** is your folders, largest first. Click a slice to go into it, and
   "Up a level" or the middle to go back. Point at a slice to see its name and
   size. Among several scanned drives each has a slice wide enough to click, so a
   small network share shows a little larger than to scale.
-- **Find** searches names as you type.
-- **Codec, Project and Age** are the three breakdowns.
-- **Free up space** suggests which projects to move away to free the space you name.
-- **Not scanned** lists what was not read.
+- **Find** lists every file and folder and narrows as you type. The kind buttons
+  can be pressed together, such as Video and Folders. Advanced holds the rest:
+  codecs, dates, drives, type, size, and matching by case, whole word or folder
+  name. You can save a set of filters under a name, or type them:
+  `ext:mov,mxf`, `size:>1GB`, `age:>6m`, `codec:prores`, `in:name` or `-word`.
+- **Codec, Project and Age** are the three breakdowns. Click a row to list its files.
+- **Free up space** suggests which projects to move away to free the space you
+  name. It moves nothing.
+- **Not scanned** lists what was not read, and what the total leaves out.
+- **Apps** lists installed apps on Windows and a Mac. Tick several and confirm,
+  and on Windows each one's own uninstaller runs in turn, after you have seen what
+  will be run. On a Mac, Finder moves each to the Trash, where you can put it
+  back; Apple's own apps are not listed. History keeps what happened.
+
+The list shows as details, tiles or icons, with a preview of the chosen item. A
+preview or thumbnail reads the file, and nothing is ever run or changed. Files
+kept online only are left alone, and on a network drive only the file you choose
+is read. A folder can be listed with everything in it or "This folder only".
 
 Right-click a line or a slice to open its folder, copy its path or save the list
-for a spreadsheet. The ring, the lists and the search change, move and delete
-nothing, and saving a list never replaces a file that is already there. The Apps
-view is different: it removes the apps you tick and confirm.
+for a spreadsheet. Saving a list never replaces a file that is already there.
 
 ## In a terminal
 
-The `drabscan` program only runs in a terminal, so double-clicking it flashes a
-window and no more. Open a
-terminal in the folder that holds the program:
-
-- **Windows:** in File Explorer, right-click the folder, choose "Open in
-  Terminal", and type `.\drabscan drives`.
-- **macOS and Linux:** open Terminal, `cd` to the folder, and type
-  `./drabscan drives`.
-
-Then scan something and ask about it:
+The `drabscan` program does the same in a terminal. The Mac and Linux downloads
+put it where a terminal finds it. On Windows it is in the folder drabscan was
+installed in, usually `%LOCALAPPDATA%\Programs\drabscan`: open a terminal there and
+type `.\drabscan` in place of `drabscan`.
 
 ```
 drabscan drives                      list drives, and which have been scanned
@@ -95,12 +120,8 @@ drabscan find "harbor interview"     find files and folders by name
 drabscan unread                      folders that could not be read
 ```
 
-`drabscan help scan` shows the options of a command, here of `scan`.
-
-The program is not signed. If you copy it to another computer, Windows may say
-"Windows protected your PC", and macOS may say it could not verify the program.
-That only means nobody has paid to vouch for it. Run it if you built it yourself
-or trust whoever did.
+`drabscan help scan` shows the options of a command, here of `scan`. Put `--` before a
+`-word` to search without a word.
 
 An example with made-up projects:
 
@@ -119,60 +140,8 @@ Scan again whenever you like. A second scan opens only the media files whose
 size or date changed. If a scan is stopped while it reads codecs, the next one
 carries on from the last save. It saves about every 15 seconds.
 
-## The window
-
-`drabscan-window` has four views: Folders (the ring), Files (lists and search), Split (both) and
-Apps. Click a codec, project or age row to list its files.
-
-Find lists every file and folder until you narrow it. The kind buttons can be pressed together,
-such as Video and Folders. Advanced holds the rest: codecs, dates and drives (any number of each),
-type, size, and matching by case, whole word or folder name. A set of filters can be saved under a
-name. You can also type `ext:mov,mxf`, `size:>1GB`, `age:>6m`, `codec:prores`, `in:name` or
-`-word`. In the terminal, put `--` before a `-word`.
-
-The list can be shown as details, tiles or icons, in three densities, with a preview of the chosen
-item. The icons are the system's own on Windows and macOS, and so are the thumbnails on Windows. A preview or thumbnail reads the
-file, and nothing is ever run or changed. Files kept online only are left alone, and on a network
-drive only the file you choose is read.
-
-A folder can be listed with everything in its subfolders, or "This folder only", and with or
-without the files. "Up a level" lists the folder around it.
-
-An exported list is named for its drives and the time, and says both at its top.
-
-Free up space suggests which projects to move away to free the room you name. It moves nothing.
-Not scanned lists what was left out.
-
-On a Mac, the Apps view lists the apps in your Applications folders, apart from Apple's own.
-Tick several and confirm, and Finder moves each to the Trash, where you can put it back.
-
-The Apps view on Windows lists installed apps. Tick several, confirm, and each one's own uninstaller
-runs in turn. An entry that changed after it was listed is not run. What happened is shown at once, and History keeps it, from `uninstall.log` beside the
-saved scans.
-
-To update drabscan, run the newer setup over the installed one.
-
 A network drive is read 4 folders or files at a time, and a local drive 8, to leave room for
 others on the network. `drabscan scan --readers` changes that.
-
-## Mac disk image
-
-On a Mac with Rust, the Xcode command line tools and PowerShell 7, `bash scripts/build-mac.sh`
-builds `dist/drabscan-<version>-mac.dmg`.
-
-## Windows installer
-
-With [Inno Setup](https://jrsoftware.org/isdl.php) installed, this builds
-`dist\drabscan-setup-<version>.exe`:
-
-```
-powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
-```
-
-It installs for you only, with no administrator prompt, adds drabscan to the Start menu, and
-uninstalls from Settings > Apps. The installer is not signed, so Windows may show "Windows
-protected your PC": choose More info, then Run anyway. `scripts\test-installer.ps1` installs a
-test copy and removes it again.
 
 ## Check installed apps (Windows)
 
@@ -220,22 +189,18 @@ starts, so the two stay near 2 MB.
 
 ## Remove it
 
-If you used the Windows installer, uninstall drabscan from Settings > Apps. It asks whether to
-delete the saved scans and the log too, and keeps them unless you say yes.
+- **Windows:** uninstall drabscan from Settings > Apps. It asks whether to delete the
+  saved scans and the log too, and keeps them unless you say yes. If you installed it for all
+  users, that question is only about the account that uninstalls it.
+- **macOS:** open "Uninstall drabscan" in Applications. It asks the same. If you dragged
+  an older drabscan into Applications yourself, move it to the Trash instead.
+- **Linux:** remove drabscan in your software app, or run `sudo apt remove drabscan`. The
+  saved scans stay until you delete their folder.
 
-If you built it yourself, drabscan adds only the program and one data folder to your computer,
-so removing those two removes everything. Your own files are not affected.
-
-1. Delete the program, and the `drabscan` folder you built it in.
-2. Delete the data folder, which holds the saved scans and the log:
-   - **Windows:** press Windows+R, enter `%LOCALAPPDATA%`, and delete the
-     `drabscan` folder there.
-   - **macOS:** in Finder choose Go > Go to Folder, enter
-     `~/Library/Application Support`, and move the `drabscan` folder to the Trash.
-   - **Linux:** open `~/.local/share` in your file manager and delete the
-     `drabscan` folder. If you have set `XDG_DATA_HOME`, look there instead.
-3. If you used `--data` or set `DRABSCAN_DATA`, delete the `.drabscan` files,
-   `drabscan.log` and `drabscan.old.log` in that folder too.
+If you built it yourself, delete the program and the `drabscan` folder you built it in. The
+saved scans and the log are in the folder named under "Files it keeps", which you can delete. If
+you used `--data` or set `DRABSCAN_DATA`, delete the `.drabscan` files, `drabscan.log` and
+`drabscan.old.log` in that folder too. Your own files are not affected by any of this.
 
 Rust and Git are separate programs. Remove them only if nothing else needs them.
 
@@ -244,11 +209,18 @@ Open Font License. Their licences are in `window/assets/fonts`.
 
 ## Good to know
 
-- Sizes are the sizes of the files, in decimal units: 1 TB is 1,000,000,000,000
-  bytes. Windows Explorer calls 1,099,511,627,776 bytes 1 TB, so its numbers look
-  smaller. A file with several hard links counts once for each.
+- Sizes are in decimal units: 1 TB is 1,000,000,000,000 bytes. Windows Explorer
+  calls 1,099,511,627,776 bytes 1 TB, so its numbers look smaller.
+- On this computer's drives a file counts for the room it takes. One that is kept
+  online only by OneDrive or iCloud counts as 0, and a compressed or partly empty
+  one for what is really stored. `size:` in Find goes by the same number. The full
+  length is in the preview, and "Not scanned" says how much the total leaves out.
+- A file with several names (hard links) counts once, under the first of its names
+  in the alphabet. So deleting that one alone may free nothing.
+- On a network drive every file counts at its full length, because not every server
+  answers truthfully about the rest.
 - Links are not followed, so nothing is counted twice through them.
-- Files that OneDrive or iCloud keep online only are counted, but never opened,
+- Files that OneDrive or iCloud keep online only are listed, but never opened,
   because opening one would download it.
 - drabscan works from a normal account and sees what that account can see.
 - If a network share is not connected, or a folder that had files is suddenly
@@ -261,6 +233,11 @@ Open Font License. Their licences are in `window/assets/fonts`.
 
 ## Known limits
 
+- When a folder inside an older scan is scanned again by itself, a file with a name in
+  that folder and another name outside it counts twice. Scanning the outer folder again
+  puts that right. A single folder's size leaves out files counted under a name elsewhere.
+- Copies that share their contents on the disk, as a Mac makes them, count in full
+  for each. So do Windows' own files where Windows keeps them compressed.
 - Rare codecs show up as `Unlisted codec "xxxx"` or "codec not recognized". They
   still count in every total.
 - A file whose content changes while its size and date stay the same keeps its

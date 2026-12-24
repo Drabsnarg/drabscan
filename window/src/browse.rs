@@ -442,6 +442,7 @@ impl App {
             if let Some(exact) = hit.size.or(hit.holds) {
                 facts.push(("Bytes", number(exact)));
             }
+            facts.push(("Length", crate::work::less_room(hit).unwrap_or_default()));
             facts.push(("Modified", when::file(hit.modified)));
             facts.push(("Codec", hit.codec.clone()));
             facts.push(("In folder", told.folder.clone()));

@@ -27,6 +27,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("drabscan")
+            // Linux finds the icon and the menu entry by this.
+            .with_app_id("io.github.drabsnarg.drabscan")
             .with_inner_size([1200.0, 760.0])
             .with_min_inner_size([900.0, 560.0])
             .with_icon(icon),

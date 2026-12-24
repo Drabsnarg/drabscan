@@ -3,6 +3,7 @@
 
 use crate::index::{Builder, Index, NO_DATE, NewFile, SkipReason, Skipped, Unread, codec, key};
 use crate::media::{self, FileKind, source::Source};
+use crate::room::{self, Names};
 use crate::volumes::{Drive, Kind, Volumes, exact, is_inside, path_key, plain_bytes};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -102,6 +103,9 @@ pub fn run(mut options: Options) -> io::Result<(Index, Summary)> {
     }
 
     let mut index = walk.builder.finish();
+    let mut less = walk.less;
+    less.extend(further_names(&index, walk.named));
+    index.files.take_less(less);
     guard.name_late_drives(&mut index)?;
     let summary = Summary { opened: walk.to_open.len(), reused: walk.reused };
     read_codecs(&mut options, &guard, &mut index, walk.to_open);
@@ -233,6 +237,10 @@ struct Walk {
     size: u64,
     reused: usize,
     to_open: Vec<(usize, PathBuf)>,
+    /// The room of files that take less than their length.
+    less: Vec<(u32, u64)>,
+    /// Files that may have another name in this scan.
+    named: Vec<(room::Id, u32)>,
     full: bool,
 }
 
@@ -250,15 +258,21 @@ struct Listing {
 
 struct ListedFile {
     name_end: usize,
-    size: u64,
+    length: u64,
+    room: u64,
+    id: Option<room::Id>,
     modified: i64,
     codec: u16,
     open: Option<PathBuf>,
 }
 
 fn walk(options: &mut Options, guard: &Guard, root: &Path, builder: Builder) -> io::Result<Walk> {
-    let context =
-        Context { guard, old: options.old.filter(|_| !options.recheck).map(OldCodecs::new) };
+    let context = Context {
+        guard,
+        old: options.old.filter(|_| !options.recheck).map(OldCodecs::new),
+        rooms: !guard.is_network,
+        names: !guard.is_network && Names::can_repeat(root),
+    };
     let shared = Mutex::new(Walk {
         builder,
         queue: vec![(0, root.into())],
@@ -266,6 +280,8 @@ fn walk(options: &mut Options, guard: &Guard, root: &Path, builder: Builder) -> 
         size: 0,
         reused: 0,
         to_open: Vec::new(),
+        less: Vec::new(),
+        named: Vec::new(),
         full: false,
     });
     let changed = Condvar::new();
@@ -322,6 +338,18 @@ fn walk(options: &mut Options, guard: &Guard, root: &Path, builder: Builder) -> 
     Ok(walk)
 }
 
+/// The names of files that are counted under another name already. Of all names
+/// the first in the alphabet counts, so that every scan picks the same one.
+fn further_names(index: &Index, mut named: Vec<(room::Id, u32)>) -> Vec<(u32, u64)> {
+    named.sort_unstable();
+    let mut further = Vec::new();
+    for names in named.chunk_by(|a, b| a.0 == b.0).filter(|names| names.len() > 1) {
+        let counted = names.iter().min_by_key(|(_, file)| index.file_path(*file as usize));
+        further.extend(names.iter().filter(|name| Some(*name) != counted).map(|n| (n.1, 0)));
+    }
+    further
+}
+
 fn stopped(cancel: Option<&AtomicBool>) -> bool {
     cancel.is_some_and(|c| c.load(Ordering::Relaxed))
 }
@@ -335,13 +363,19 @@ impl Walk {
                 id,
                 NewFile {
                     name: &listing.names[start..file.name_end],
-                    size: file.size,
+                    size: file.length,
                     modified: file.modified,
                     codec: file.codec,
                 },
             );
             start = file.name_end;
-            self.size = self.size.saturating_add(file.size);
+            self.size = self.size.saturating_add(file.room);
+            if file.room < file.length {
+                self.less.push((at as u32, file.room));
+            }
+            if let Some(id) = file.id {
+                self.named.push((id, at as u32));
+            }
             if let Some(path) = file.open {
                 self.to_open.push((at, path));
             }
@@ -382,6 +416,10 @@ fn reason(error: &io::Error) -> String {
 struct Context<'a> {
     guard: &'a Guard<'a>,
     old: Option<OldCodecs<'a>>,
+    /// Ask what each file takes on the disk.
+    rooms: bool,
+    /// Look for files with several names.
+    names: bool,
 }
 
 impl Context<'_> {
@@ -419,6 +457,7 @@ impl Context<'_> {
         let check_mounts =
             !drives.mounts.is_empty() && drives.around_mounts.contains(&path_key(folder));
         let mut old = None;
+        let mut names = None;
         for entry in entries {
             let entry = match entry {
                 Ok(entry) => entry,
@@ -460,7 +499,21 @@ impl Context<'_> {
                         let old = old.get_or_insert_with(|| {
                             self.old.as_ref().map(|o| o.folder(folder)).unwrap_or_default()
                         });
-                        listing.add_file(&entry, &details, old);
+                        let room = if !self.rooms {
+                            details.len()
+                        } else if is_in_cloud(&details) {
+                            // Not looked up: the question itself could bring it back.
+                            0
+                        } else {
+                            room::taken(&entry, &details)
+                        };
+                        let id = if self.names {
+                            let names = names.get_or_insert_with(|| Names::of(folder));
+                            names.id(&entry.file_name(), &details)
+                        } else {
+                            None
+                        };
+                        listing.add_file(&entry, &details, old, room, id);
                     }
                     Err(e) => listing.unread.push((entry.path(), e)),
                 }
@@ -488,10 +541,17 @@ fn note_link(listing: &mut Listing, path: PathBuf, volumes: &Volumes) {
 }
 
 impl Listing {
-    fn add_file(&mut self, entry: &fs::DirEntry, details: &Metadata, old: &OldFolder) {
+    fn add_file(
+        &mut self,
+        entry: &fs::DirEntry,
+        details: &Metadata,
+        old: &OldFolder,
+        room: u64,
+        id: Option<room::Id>,
+    ) {
         let name = entry.file_name();
         let name = name.as_encoded_bytes();
-        let size = details.len();
+        let length = details.len();
         let modified = modified(details);
         let mut open = None;
         let codec = match media::kind_from_name(name) {
@@ -501,7 +561,7 @@ impl Listing {
             // The codec list is shared, so the name is turned into a number later.
             FileKind::ByName(_) => codec::NOT_CHECKED,
             FileKind::NeedsProbe => match old.get(name) {
-                Some(&(s, m, codec)) if (s, m) == (size, modified) && m != NO_DATE => {
+                Some(&(s, m, codec)) if (s, m) == (length, modified) && m != NO_DATE => {
                     self.reused += 1;
                     codec
                 }
@@ -512,7 +572,8 @@ impl Listing {
             },
         };
         self.names.extend_from_slice(name);
-        self.files.push(ListedFile { name_end: self.names.len(), size, modified, codec, open });
+        let name_end = self.names.len();
+        self.files.push(ListedFile { name_end, length, room, id, modified, codec, open });
     }
 }
 
@@ -552,7 +613,7 @@ fn folder_is_in_cloud(entry: &fs::DirEntry) -> bool {
     cfg!(any(windows, target_os = "macos")) && entry.metadata().is_ok_and(|d| is_in_cloud(&d))
 }
 
-/// Size, date and codec of each media file in one folder of the previous scan.
+/// Length, date and codec of each media file in one folder of the previous scan.
 type OldFolder<'a> = HashMap<&'a [u8], (u64, i64, u16)>;
 
 struct OldCodecs<'a> {
@@ -580,7 +641,9 @@ impl<'a> OldCodecs<'a> {
         range
             .unwrap_or_default()
             .filter(|&f| can_reuse(files.codec[f]))
-            .map(|f| (self.index.file_name(f), (files.size[f], files.modified[f], files.codec[f])))
+            .map(|f| {
+                (self.index.file_name(f), (self.index.length(f), files.modified[f], files.codec[f]))
+            })
             .collect()
     }
 }
