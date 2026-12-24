@@ -23,6 +23,8 @@ const FIRST_REAL_DATE: i64 = 315_619_200; // 1980-01-02
 pub struct Row {
     pub name: String,
     pub size: u64,
+    /// All file lengths together, which is more when some take less room.
+    pub length: u64,
     pub files: u64,
     /// Seconds since 1970 of the latest change to any file, if any has a usable date.
     pub newest: Option<i64>,
@@ -39,6 +41,7 @@ impl Row {
         Row {
             name: name.into(),
             size: 0,
+            length: 0,
             files: 0,
             newest: None,
             incomplete: false,
@@ -53,6 +56,7 @@ impl Row {
 
     fn add(&mut self, index: &Index, file: usize) {
         self.size = self.size.saturating_add(index.files.size[file]);
+        self.length = self.length.saturating_add(index.length(file));
         self.files += 1;
         self.newest = self.newest.max(date(index.files.modified[file]));
     }
@@ -480,8 +484,8 @@ pub fn archive(
     Archive { projects: idle, size, enough: size >= target }
 }
 
-pub const NO_ROOM: &str = "Files that are online only, compressed or partly empty take less \
-    room than their length, and a file with several names counts once.";
+pub const NO_ROOM: &str =
+    "Online-only, compressed or partly empty files, and second names of a file.";
 pub const FULL_LENGTHS: &str = "An older drabscan made this scan and counted some files too \
     large. Scan it again.";
 

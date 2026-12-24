@@ -61,7 +61,7 @@ Comment=See what is using your disk space
 Exec=drabscan-window
 Icon=$name
 Terminal=false
-Categories=System;Filesystem;Utility;
+Categories=System;Filesystem;
 Keywords=disk;space;storage;codec;search;
 StartupWMClass=$name
 DESKTOP

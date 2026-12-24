@@ -457,6 +457,9 @@ impl App {
             if let Some(newest) = row.newest {
                 detail = format!("{detail}, last change {}", text::age(now, newest));
             }
+            if row.length > row.size {
+                detail = format!("{detail}, full length {}", size(row.length));
+            }
             if row.incomplete {
                 detail.push_str(", part of it was not read");
             }

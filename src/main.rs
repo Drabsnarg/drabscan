@@ -360,6 +360,7 @@ fn sum(rows: &[Row]) -> Row {
     Row {
         name: format!("{} more rows (show them with --limit 0)", number(rows.len() as u64)),
         size: rows.iter().fold(0, |sum, r| r.size.saturating_add(sum)),
+        length: rows.iter().fold(0, |sum, r| r.length.saturating_add(sum)),
         files: rows.iter().map(|r| r.files).sum(),
         newest: rows.iter().filter_map(|r| r.newest).max(),
         incomplete: rows.iter().any(|r| r.incomplete),
@@ -502,7 +503,12 @@ fn print_gaps(
 ) -> Result<(), Failure> {
     let gaps = report::gaps(chosen, volumes, picked_one);
     if gaps.no_room > 0 {
-        writeln!(out, "\nNot in the total: {}. {}", size(gaps.no_room), report::NO_ROOM)?;
+        writeln!(
+            out,
+            "\nNot in the total, as it takes no room here: {}. {}",
+            size(gaps.no_room),
+            report::NO_ROOM
+        )?;
     }
     for root in &gaps.full_lengths {
         writeln!(out, "\n{}: {}", printable(root), report::FULL_LENGTHS)?;
