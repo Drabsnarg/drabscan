@@ -3,6 +3,7 @@
 use crate::index::{Index, key};
 use crate::report::Selection;
 use crate::text::printable;
+use crate::volumes::is_inside;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -213,6 +214,18 @@ impl Map {
             path.extend_from_slice(name);
         }
         Some(path)
+    }
+
+    /// The folder with this path, as `path` gives it.
+    pub fn find(&self, path: &[u8]) -> Option<usize> {
+        let wanted = key(path);
+        let here = |folder: usize| self.path(folder).map(|p| key(&p));
+        let around = |f: &usize| here(*f).is_some_and(|p| is_inside(&wanted, &p));
+        let mut at = self.views.iter().copied().find(around)?;
+        while here(at)? != wanted {
+            at = self.folders(at).find(around)?;
+        }
+        Some(at)
     }
 
     pub fn item_name(&self, item: Item) -> String {

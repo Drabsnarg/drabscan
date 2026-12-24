@@ -1,8 +1,10 @@
 //! drabscan: what is using your disk space, by codec, project and age.
 
+pub mod clock;
 pub mod export;
 pub mod index;
 pub mod job;
+pub mod json;
 pub mod log;
 pub mod map;
 pub mod media;

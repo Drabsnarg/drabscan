@@ -227,3 +227,70 @@ fn a_folder_can_be_listed_without_what_is_in_its_subfolders() {
     let all_folders = Filter { only: Some(Only::Folders), ..Filter::default() };
     assert_eq!(names(all_folders, ""), ["Harbor Film", "Market", "proxy"]);
 }
+
+#[test]
+fn a_bar_between_words_means_either_of_them() {
+    assert_eq!(typed("promo|notes"), ["notes.txt", "promo.MP4"]);
+    assert_eq!(typed("promo | notes"), ["notes.txt", "promo.MP4"], "with air around it");
+    // The other words must still be there.
+    assert_eq!(typed("take1 proxy|promo"), ["take1_proxy.mp4"]);
+    assert_eq!(typed("\"harbor film\"|market"), ["Harbor Film", "Market"]);
+    assert_eq!(typed("take1|promo -proxy|promo"), ["take1.mov"], "neither of the ones left out");
+    // Still being typed.
+    assert_eq!(typed("promo|"), ["promo.MP4"]);
+    // In quotes it is an ordinary letter of a name.
+    assert!(typed("\"promo|notes\"").is_empty());
+}
+
+#[test]
+fn either_can_be_a_pattern_of_the_whole_name() {
+    assert_eq!(typed("*.mov|notes"), ["notes.txt", "take1.mov"]);
+    assert_eq!(typed("*.mov|*.txt"), ["notes.txt", "take1.mov"]);
+    assert_eq!(typed("take1.*|promo mp4"), ["promo.MP4"]);
+}
+
+#[test]
+fn a_bar_works_inside_the_filters_that_name_things_and_is_refused_beside_one() {
+    assert_eq!(typed("ext:mov|txt"), ["notes.txt", "take1.mov"]);
+    assert_eq!(typed("codec:prores|h.264"), ["promo.MP4", "take1.mov", "take1_proxy.mp4"]);
+    assert_eq!(typed("in:market|proxy ext:mp4"), ["promo.MP4", "take1_proxy.mp4"]);
+    for text in ["promo | ext:mov", "ext:mov | promo"] {
+        let query = Query::filtered(text, Filter::default(), NOW);
+        assert!(query.problem().unwrap().contains("between words"), "{text}");
+    }
+}
+
+/// `NOW` is 21 September 2026, and the files are 10, 400, 400 and 900 days old.
+#[test]
+fn files_can_be_asked_for_between_two_dates() {
+    assert_eq!(typed("date:2026-09-01..2026-09-30"), ["promo.MP4"]);
+    assert_eq!(typed("date:2025-01-01..2026-12-31"), ["promo.MP4", "take1.mov", "take1_proxy.mp4"]);
+    assert_eq!(typed("date:2026"), ["promo.MP4"]);
+    assert_eq!(typed("date:2025-08"), ["take1.mov", "take1_proxy.mp4"]);
+    assert_eq!(typed("date:2024..2025"), ["notes.txt", "take1.mov", "take1_proxy.mp4"]);
+    assert_eq!(typed("date:>2026-01-01"), ["promo.MP4"]);
+    assert_eq!(typed("date:<2025-01-01"), ["notes.txt"]);
+    assert_eq!(typed("date:2026-01-01.."), ["promo.MP4"]);
+    assert_eq!(typed("date:..2024-12-31"), ["notes.txt"]);
+}
+
+#[test]
+fn both_days_of_a_range_count_in_full() {
+    let day = drabscan::clock::local(NOW - 10 * DAY)[..10].to_string();
+    assert_eq!(typed(&format!("date:{day}")), ["promo.MP4"]);
+    assert_eq!(typed(&format!("date:{day}..{day}")), ["promo.MP4"]);
+    assert_eq!(typed(&format!("date:>{day}")), Vec::<String>::new(), "after that day");
+    assert_eq!(typed(&format!("date:<{day} ext:mp4")), ["take1_proxy.mp4"], "before that day");
+}
+
+#[test]
+fn a_date_that_cannot_be_read_says_so() {
+    for bad in ["2026-02-30", "1/31/2026", "soon", "2026-13", "2026-1-1-1", "26", "2026..2025"] {
+        let query = Query::filtered(&format!("date:{bad}"), Filter::default(), NOW);
+        assert!(query.problem().is_some(), "{bad}");
+    }
+    for unfinished in ["", ">", "<", ".."] {
+        let query = Query::filtered(&format!("date:{unfinished}"), Filter::default(), NOW);
+        assert_eq!(query.problem(), None, "{unfinished}");
+    }
+}

@@ -1,11 +1,12 @@
-//! A date and time as this computer writes its own clock.
+//! Dates and times by this computer's own clock.
 
-use drabscan::index::NO_DATE;
+use crate::index::NO_DATE;
+use crate::text;
 
 /// `2026-12-22 11:40`, in local time where the system can say it.
 pub fn local(seconds: i64) -> String {
     let shifted = seconds + offset(seconds);
-    drabscan::text::utc(shifted).chars().take(16).collect()
+    text::utc(shifted).chars().take(16).collect()
 }
 
 /// The same from a file's time, which is in nanoseconds and may be unknown.
@@ -14,6 +15,72 @@ pub fn file(modified: i64) -> String {
         return String::new();
     }
     local(modified.div_euclid(1_000_000_000))
+}
+
+/// The seconds since 1970 at which a day began here. Days count from 1970.
+fn midnight(day: i64) -> i64 {
+    let utc = day * 86_400;
+    // The clock may have been changed since, so ask again nearer the answer.
+    let near = utc - offset(utc);
+    utc - offset(near)
+}
+
+/// Days since 1970 of a date, if there is such a day.
+fn day_number(year: i64, month: i64, day: i64) -> Option<i64> {
+    // Counts from 1 March, which puts the leap day at the end of a year.
+    let (y, m) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 1 - 719_468;
+    let back = text::utc(days * 86_400);
+    back.starts_with(&format!("{year:04}-{month:02}-{day:02} ")).then_some(days)
+}
+
+/// The first day of `2026-01-31`, `2026-01` or `2026`, and the day after it.
+fn days(typed: &str) -> Option<(i64, i64)> {
+    let mut parts = Vec::new();
+    for (at, part) in typed.split(['-', '/']).enumerate() {
+        let long = if at == 0 { part.len() == 4 } else { (1..=2).contains(&part.len()) };
+        if !long || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        parts.push(part.parse::<i64>().ok()?);
+    }
+    match parts[..] {
+        [year] => Some((day_number(year, 1, 1)?, day_number(year + 1, 1, 1)?)),
+        [year, month] => {
+            let next = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
+            Some((day_number(year, month, 1)?, day_number(next.0, next.1, 1)?))
+        }
+        [year, month, day] => day_number(year, month, day).map(|d| (d, d + 1)),
+        _ => None,
+    }
+}
+
+/// When a span of time starts and the moment it is over, in seconds since 1970.
+pub type Span = (Option<i64>, Option<i64>);
+
+/// Reads `2026-01-31`, `2026-01`, `2026`, two of them with `..` between, or one
+/// after `>` or `<`. Both ends of a range count in full.
+pub fn span(typed: &str) -> Result<Span, String> {
+    let read = |one: &str| {
+        let one = one.trim();
+        days(one)
+            .ok_or_else(|| format!("\"{one}\" is not a date. Try 2026-01-31, 2026-01 or 2026."))
+    };
+    if let Some(after) = typed.strip_prefix('>') {
+        return Ok((Some(midnight(read(after)?.1)), None));
+    }
+    if let Some(before) = typed.strip_prefix('<') {
+        return Ok((None, Some(midnight(read(before)?.0))));
+    }
+    let (first, last) = typed.split_once("..").unwrap_or((typed, typed));
+    let end = |one: &str| if one.trim().is_empty() { Ok(None) } else { read(one).map(Some) };
+    let (first, last) = (end(first)?, end(last)?);
+    if let (Some(first), Some(last)) = (first, last)
+        && first.0 >= last.1
+    {
+        return Err("The first date is after the second.".into());
+    }
+    Ok((first.map(|d| midnight(d.0)), last.map(|d| midnight(d.1))))
 }
 
 /// Seconds that local time is ahead of universal time at that moment.
@@ -83,7 +150,7 @@ mod tests {
             return;
         }
         let run = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "when::tests::the_clock_is_local_on_unix"])
+            .args(["--exact", "clock::tests::the_clock_is_local_on_unix"])
             .env(AGAIN, "1")
             // The rule is spelled out, so that no zone files are needed.
             .env("TZ", "EST5EDT,M3.2.0,M11.1.0")

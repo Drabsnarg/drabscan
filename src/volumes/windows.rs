@@ -1,10 +1,15 @@
 //! Lists drive letters. Windows already knows which are network drives.
 
-use super::{Drive, Kind};
+use super::{Drive, Kind, Room};
 use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
 use windows_sys::Win32::Foundation::NO_ERROR;
 use windows_sys::Win32::NetworkManagement::WNet::WNetGetConnectionW;
-use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
+};
+use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetThreadErrorMode};
 
 // From winbase.h.
 const DRIVE_NO_ROOT_DIR: u32 = 1;
@@ -32,6 +37,21 @@ pub fn drives() -> io::Result<Vec<Drive>> {
         found.push(Drive { path: root.into(), kind, source: source.unwrap_or_default() });
     }
     Ok(found)
+}
+
+pub fn room(path: &Path) -> io::Result<Room> {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let (mut free, mut total, mut mode) = (0, 0, 0);
+    // SAFETY: `wide` ends with a zero, and the numbers are only filled in. The
+    // mode keeps Windows from asking for a disk when a card reader is empty.
+    let done = unsafe {
+        SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mut mode);
+        let done = GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, std::ptr::null_mut());
+        SetThreadErrorMode(mode, std::ptr::null_mut());
+        done
+    };
+    // An empty card reader has no room, and that is no reason to fail.
+    if done == 0 { Err(io::Error::last_os_error()) } else { Ok(Room { free, total }) }
 }
 
 /// Notices when a drive letter comes or goes. A share cannot appear inside a

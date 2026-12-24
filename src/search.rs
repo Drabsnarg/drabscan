@@ -1,5 +1,6 @@
 //! Finds files and folders in the saved index, by name and by what they are.
 
+use crate::clock;
 use crate::index::{Index, NO_DATE, key};
 use crate::report::{AGES, DAY, NO_USABLE_DATE, Part, Selection, date};
 use crate::text::{self, parse_days, parse_size};
@@ -101,6 +102,10 @@ pub struct Filter {
     pub max_size: Option<u64>,
     /// Any of these will do, and none means any age.
     pub ages: Vec<Age>,
+    /// Seconds since 1970 that a file must have changed at or after.
+    pub from: Option<i64>,
+    /// And before.
+    pub until: Option<i64>,
     /// Any of these will do, and none means any codec.
     pub codecs: Vec<Codec>,
     /// Only what is inside one of these folders.
@@ -110,8 +115,9 @@ pub struct Filter {
     pub direct: bool,
     /// Only files that are in no project folder.
     pub loose: bool,
-    /// Words that must be somewhere in the folder's path.
-    pub path_words: Vec<String>,
+    /// Words that must be somewhere in the folder's path. Of each group, any
+    /// one will do.
+    pub path_words: Vec<Vec<String>>,
     /// Words that must not be in the name.
     pub exclude: Vec<String>,
     pub only: Option<Only>,
@@ -142,6 +148,8 @@ impl Filter {
             || self.min_size.is_some()
             || self.max_size.is_some()
             || !self.ages.is_empty()
+            || self.from.is_some()
+            || self.until.is_some()
             || !self.codecs.is_empty()
             || self.loose
             || self.only == Some(Only::Files)
@@ -151,18 +159,21 @@ impl Filter {
     fn read(&mut self, token: &str) -> Option<Result<(), String>> {
         let (name, value) = token.split_once(':')?;
         let value = value.trim();
-        let name = name.to_ascii_lowercase();
-        if !matches!(name.as_str(), "ext" | "size" | "age" | "codec" | "in" | "type") {
+        if !is_filter(token) {
             return None;
         }
+        let name = name.to_ascii_lowercase();
         // Still being typed.
-        if value.is_empty() || value == ">" || value == "<" {
+        if matches!(value, "" | ">" | "<" | "..") {
             return Some(Ok(()));
         }
         let lower = value.to_lowercase();
+        let any = || lower.split(EITHER).filter(|v| !v.is_empty()).map(str::to_string);
         Some(match name.as_str() {
             "ext" => {
-                let each = lower.split(',').map(|e| e.trim_start_matches(['*', '.']).to_string());
+                let each = lower
+                    .split([',', EITHER])
+                    .map(|e| e.trim_start_matches(['*', '.']).to_string());
                 self.extensions.extend(each.filter(|e| !e.is_empty()));
                 Ok(())
             }
@@ -177,12 +188,15 @@ impl Filter {
                     self.ages = vec![Age::Days { min, max }];
                 })
             }
+            "date" => clock::span(value).map(|(from, until)| {
+                (self.from, self.until) = (from, until);
+            }),
             "codec" => {
-                self.codecs = vec![Codec::Has(lower)];
+                self.codecs = any().map(Codec::Has).collect();
                 Ok(())
             }
             "in" => {
-                self.path_words.push(lower);
+                self.path_words.push(any().collect());
                 Ok(())
             }
             _ => match lower.as_str() {
@@ -200,39 +214,83 @@ impl Filter {
     }
 }
 
-/// Words split at spaces, keeping what is inside quotes together.
-fn tokens(text: &str) -> Vec<(String, bool)> {
-    let mut out = Vec::new();
-    let (mut token, mut inside, mut quoted) = (String::new(), false, false);
+/// Stands between words of which any one will do.
+const EITHER: char = '|';
+
+/// A word as it was typed.
+#[derive(Default)]
+struct Token {
+    text: String,
+    quoted: bool,
+    /// Any one of this word and the one before it will do.
+    either: bool,
+}
+
+/// Words split at spaces and bars, keeping what is inside quotes together. A
+/// bar inside a filter such as `ext:mov|mxf` is left to the filter.
+fn tokens(text: &str) -> Vec<Token> {
+    let mut out: Vec<Token> = Vec::new();
+    let (mut token, mut inside) = (Token::default(), false);
     for c in text.chars() {
+        let bar = c == EITHER && !inside && (token.quoted || !is_filter(&token.text));
         if c == '"' {
             inside = !inside;
-            quoted |= token.is_empty();
-        } else if c.is_whitespace() && !inside {
-            if !token.is_empty() {
-                out.push((std::mem::take(&mut token), quoted));
+            token.quoted |= token.text.is_empty();
+        } else if bar || (c.is_whitespace() && !inside) {
+            if token.text.is_empty() {
+                // A bar with spaces around it still joins the words it is between.
+                token = Token { either: token.either || bar, ..Token::default() };
+            } else {
+                out.push(std::mem::replace(&mut token, Token { either: bar, ..Token::default() }));
             }
-            quoted = false;
         } else {
-            token.push(c);
+            token.text.push(c);
         }
     }
-    if !token.is_empty() {
-        out.push((token, quoted));
+    if !token.text.is_empty() {
+        out.push(token);
+    }
+    // A bar before the first word joins nothing.
+    if let Some(first) = out.first_mut() {
+        first.either = false;
     }
     out
 }
 
+const FILTERS: [&str; 7] = ["ext", "size", "age", "date", "codec", "in", "type"];
+
+fn is_filter(text: &str) -> bool {
+    text.split_once(':')
+        .is_some_and(|(name, _)| FILTERS.iter().any(|f| f.eq_ignore_ascii_case(name)))
+}
+
+/// One thing asked of a name.
+enum Term {
+    /// It is somewhere in the name.
+    Has(Vec<u8>),
+    /// With `*` or `?`, it describes the whole name.
+    Fits(Vec<char>),
+}
+
 /// Words that must all appear in a name, in any order, and filters. With `*`
-/// or `?` the words describe the whole name instead.
+/// or `?` the words describe the whole name instead. Of words joined by a bar
+/// any one will do, and each of those is taken by itself.
 pub struct Query {
-    words: Vec<Vec<u8>>,
-    pattern: Option<Vec<char>>,
+    /// Of each group any one will do.
+    groups: Vec<Vec<Term>>,
+    patterns: bool,
     filter: Filter,
     problem: Option<String>,
     now: i64,
     /// English letters can be compared byte by byte, which is much faster.
     ascii: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Asked {
+    Word,
+    Excluded,
+    Filter,
 }
 
 impl Query {
@@ -242,41 +300,60 @@ impl Query {
 
     /// Typed filters are added to the ones given.
     pub fn filtered(text: &str, mut filter: Filter, now: i64) -> Query {
-        let mut words = Vec::new();
+        let mut words: Vec<Vec<String>> = Vec::new();
         let mut problem = None;
         // A type that was typed says more than one chosen beforehand.
         let chosen = std::mem::take(&mut filter.extensions);
-        for (token, quoted) in tokens(text) {
-            if !quoted {
-                if let Some(read) = filter.read(&token) {
-                    problem = problem.or(read.err());
-                    continue;
-                }
-                if let Some(word) = token.strip_prefix('-') {
+        let mut before = None;
+        for Token { text, quoted, either } in tokens(text) {
+            let excluded = text.strip_prefix('-').filter(|_| !quoted);
+            let kind = match excluded {
+                Some(_) => Asked::Excluded,
+                None if !quoted && is_filter(&text) => Asked::Filter,
+                None => Asked::Word,
+            };
+            if either && (kind == Asked::Filter || before == Some(Asked::Filter)) {
+                problem = problem.or(Some("\"|\" goes between words, not beside a filter.".into()));
+            }
+            // What is joined to a word left out is left out as well.
+            let kind =
+                if either && before == Some(Asked::Excluded) { Asked::Excluded } else { kind };
+            before = Some(kind);
+            match kind {
+                Asked::Filter => problem = problem.or(filter.read(&text).and_then(Result::err)),
+                Asked::Excluded => {
+                    let word = excluded.unwrap_or(&text);
                     if !word.is_empty() {
                         filter.exclude.push(word.to_string());
                     }
-                    continue;
                 }
+                Asked::Word if either => match words.last_mut() {
+                    Some(group) => group.push(text),
+                    None => words.push(vec![text]),
+                },
+                Asked::Word => words.push(vec![text]),
             }
-            words.push(token);
         }
         if filter.extensions.is_empty() {
             filter.extensions = chosen;
         }
         if !filter.match_case {
-            words.iter_mut().for_each(|w| *w = w.to_lowercase());
+            words.iter_mut().flatten().for_each(|w| *w = w.to_lowercase());
             filter.exclude.iter_mut().for_each(|w| *w = w.to_lowercase());
         }
-        let joined = words.join(" ");
-        Query {
-            ascii: joined.is_ascii() && filter.exclude.iter().all(|w| w.is_ascii()),
-            pattern: joined.contains(['*', '?']).then(|| joined.chars().collect()),
-            words: words.into_iter().map(String::into_bytes).collect(),
-            filter,
-            problem,
-            now,
+        let wild = |word: &String| word.contains(['*', '?']);
+        let patterns = words.iter().flatten().any(wild);
+        if patterns && words.iter().all(|group| group.len() == 1) {
+            // Without a bar, all the words together are one pattern.
+            words = vec![vec![words.concat().join(" ")]];
         }
+        let every = || words.iter().flatten().chain(&filter.exclude);
+        let ascii = every().all(|w| w.is_ascii());
+        let term = |word: String| {
+            if wild(&word) { Term::Fits(word.chars().collect()) } else { Term::Has(word.into()) }
+        };
+        let groups = words.into_iter().map(|g| g.into_iter().map(term).collect()).collect();
+        Query { groups, patterns, ascii, filter, problem, now }
     }
 
     /// Why a typed filter could not be read.
@@ -285,7 +362,7 @@ impl Query {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.words.is_empty() && !self.filter.asks()
+        self.groups.is_empty() && !self.filter.asks()
     }
 
     /// Every match, folders of each scan before its files.
@@ -500,7 +577,7 @@ impl Query {
         let path = index.dir_path(dir);
         let words = String::from_utf8_lossy(&path).to_lowercase();
         (under.is_empty() || under.iter().any(|u| is_inside(&key(&path), u)))
-            && self.filter.path_words.iter().all(|w| words.contains(w.as_str()))
+            && self.filter.path_words.iter().all(|g| g.iter().any(|w| words.contains(w.as_str())))
     }
 
     /// Which of this index's codec numbers are asked for.
@@ -544,6 +621,14 @@ impl Query {
                 return false;
             }
         }
+        if filter.from.is_some() || filter.until.is_some() {
+            let Some(changed) = date(files.modified[file]) else { return false };
+            if filter.from.is_some_and(|from| changed < from)
+                || filter.until.is_some_and(|until| changed >= until)
+            {
+                return false;
+            }
+        }
         if !filter.extensions.is_empty() {
             let name = String::from_utf8_lossy(part.index.file_name(file)).to_lowercase();
             let Some((_, extension)) = name.rsplit_once('.') else { return false };
@@ -565,7 +650,7 @@ impl Query {
     ) -> bool {
         if !self.filter.match_path {
             self.matches(name, buffer)
-        } else if self.pattern.is_some() {
+        } else if self.patterns {
             // A pattern such as `take*` describes a name, or a whole path.
             self.matches(name, buffer) || self.matches(&path(), buffer)
         } else {
@@ -575,13 +660,13 @@ impl Query {
 
     /// `buffer` is only there to be reused between names.
     fn matches(&self, name: &[u8], buffer: &mut Vec<u8>) -> bool {
-        if self.words.is_empty() && self.filter.exclude.is_empty() {
+        if self.groups.is_empty() && self.filter.exclude.is_empty() {
             return true;
         }
         buffer.clear();
         if self.filter.match_case {
             buffer.extend_from_slice(name);
-        } else if self.ascii && self.pattern.is_none() {
+        } else if self.ascii && !self.patterns {
             buffer.extend(name.iter().map(u8::to_ascii_lowercase));
         } else {
             buffer.extend(String::from_utf8_lossy(name).to_lowercase().bytes());
@@ -596,13 +681,17 @@ impl Query {
         if self.filter.exclude.iter().any(|word| has(word.as_bytes())) {
             return false;
         }
-        match &self.pattern {
-            Some(pattern) => {
-                let name: Vec<char> = String::from_utf8_lossy(buffer).chars().collect();
-                fits(pattern, &name)
-            }
-            None => self.words.iter().all(|word| has(word)),
-        }
+        let letters: Vec<char> = if self.patterns {
+            String::from_utf8_lossy(buffer).chars().collect()
+        } else {
+            Vec::new()
+        };
+        self.groups.iter().all(|group| {
+            group.iter().any(|term| match term {
+                Term::Has(word) => has(word),
+                Term::Fits(pattern) => fits(pattern, &letters),
+            })
+        })
     }
 }
 

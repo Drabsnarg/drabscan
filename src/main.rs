@@ -1,5 +1,7 @@
 //! The command line.
 
+mod answers;
+
 use clap::{Parser, Subcommand, ValueEnum};
 use drabscan::index::{Index, NO_DATE, Store};
 use drabscan::job::{self, Event, Request};
@@ -32,7 +34,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// List this computer's drives and whether each has been scanned
-    Drives,
+    Drives {
+        /// Answer in JSON, for other programs
+        #[arg(long)]
+        json: bool,
+    },
     /// Scan a folder, a drive or a network share, and save the result
     Scan {
         /// What to scan. Naming a network drive here is what picks it
@@ -60,6 +66,9 @@ enum Command {
         /// How many rows to show in each breakdown. 0 shows all
         #[arg(long, default_value_t = 20)]
         limit: usize,
+        /// Answer in JSON, for other programs
+        #[arg(long)]
+        json: bool,
     },
     /// Suggest which projects to archive to free some space
     Archive {
@@ -74,10 +83,13 @@ enum Command {
         /// How many folders down a project is
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
         depth: u32,
+        /// Answer in JSON, for other programs
+        #[arg(long)]
+        json: bool,
     },
     /// Find files and folders by name
     Find {
-        /// Words in the name, or "*.mov"; filters ext: size: age: codec: in:, and after "--" -word to leave out
+        /// Words in the name, or "*.mov"; "a|b" for either; filters ext: size: age: date: codec: in:, and after "--" -word to leave out
         #[arg(required = true)]
         name: Vec<String>,
         /// Look only in this folder
@@ -86,11 +98,17 @@ enum Command {
         /// How many results to show, largest first. 0 shows all
         #[arg(long, default_value_t = 100)]
         limit: usize,
+        /// Answer in JSON, for other programs
+        #[arg(long)]
+        json: bool,
     },
     /// List every folder that could not be read
     Unread {
         /// A scanned folder, or any folder inside one [default: everything scanned]
         path: Option<PathBuf>,
+        /// Answer in JSON, for other programs
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -147,7 +165,8 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<(), Failure> {
         Err(e) => return fail(format!("The system did not say which drives it has: {e}")),
     };
     match cli.command {
-        Command::Drives => drives(&store, &volumes, out),
+        Command::Drives { json: true } => answers::drives(&store, &volumes, out),
+        Command::Drives { json: false } => drives(&store, &volumes, out),
         Command::Scan { path: Some(path), recheck, readers, replace } => {
             run_scan(&store, &path, recheck, readers.map(usize::from), replace, out)
         }
@@ -160,19 +179,27 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<(), Failure> {
                 String::from_utf8_lossy(&list).trim_end()
             )))
         }
-        Command::Report { path, by, depth, limit } => {
+        Command::Report { path, by, depth, limit, json } => {
             let indexes = load(&store)?;
             let chosen = select(&indexes, &volumes, path.as_deref())?;
+            if json {
+                let about = answers::About::of(&chosen, &volumes, path.is_some());
+                return answers::report(about, by, depth, limit, out);
+            }
             print_report(&chosen, by, depth, limit, out)?;
             print_gaps(&chosen, &volumes, path.is_some(), out)
         }
-        Command::Archive { free, path, idle, depth } => {
+        Command::Archive { free, path, idle, depth, json } => {
             let indexes = load(&store)?;
             let chosen = select(&indexes, &volumes, path.as_deref())?;
+            if json {
+                let about = answers::About::of(&chosen, &volumes, path.is_some());
+                return answers::archive(about, free, idle, depth, out);
+            }
             print_archive(&chosen, free, idle, depth, out)?;
             print_gaps(&chosen, &volumes, path.is_some(), out)
         }
-        Command::Find { name, path, limit } => {
+        Command::Find { name, path, limit, json } => {
             let query = Query::new(&name.join(" "));
             if let Some(problem) = query.problem() {
                 return Err(Failure::Usage(problem.into()));
@@ -182,12 +209,21 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<(), Failure> {
             }
             let indexes = load(&store)?;
             let chosen = select(&indexes, &volumes, path.as_deref())?;
+            if json {
+                let about = answers::About::of(&chosen, &volumes, path.is_some());
+                return answers::find(about, &query, limit, out);
+            }
             print_hits(&chosen, &query, limit, out)?;
             print_gaps(&chosen, &volumes, path.is_some(), out)
         }
-        Command::Unread { path } => {
+        Command::Unread { path, json } => {
             let indexes = load(&store)?;
-            print_unread(&select(&indexes, &volumes, path.as_deref())?, out)
+            let chosen = select(&indexes, &volumes, path.as_deref())?;
+            if json {
+                let about = answers::About::of(&chosen, &volumes, path.is_some());
+                return answers::unread(about, out);
+            }
+            print_unread(&chosen, out)
         }
     }
 }
@@ -202,15 +238,18 @@ fn drives(store: &Store, volumes: &Volumes, out: &mut impl Write) -> Result<(), 
         .map(|drive| {
             let kind = if drive.network { "network" } else { "local" };
             let path = printable(drive.path.as_os_str().as_encoded_bytes());
-            [path, kind.into(), drive.status.words(now), printable(drive.source.as_bytes())]
+            let room = drive
+                .room
+                .map_or(String::new(), |r| format!("{} free of {}", size(r.free), size(r.total)));
+            [path, kind.into(), drive.status.words(now), room, printable(drive.source.as_bytes())]
         })
         .collect();
     let width = |at: usize| rows.iter().map(|r| r[at].chars().count()).max().unwrap_or(0);
-    let widths = [width(0), width(1), width(2)];
-    for [path, kind, status, source] in &rows {
+    let widths = [width(0), width(1), width(2), width(3)];
+    for [path, kind, status, room, source] in &rows {
         let line = format!(
-            "{path:<0$}  {kind:<1$}  {status:<2$}  {source}",
-            widths[0], widths[1], widths[2]
+            "{path:<0$}  {kind:<1$}  {status:<2$}  {room:<3$}  {source}",
+            widths[0], widths[1], widths[2], widths[3]
         );
         writeln!(out, "{}", line.trim_end())?;
     }
@@ -255,7 +294,7 @@ fn run_scan(
         }
         Event::Progress(_) => {}
     };
-    let request = Request { path: typed, recheck, readers, replace, cancel: None };
+    let request = Request { path: typed, recheck, readers, replace, cancel: None, refresh: false };
     let result = job::scan(store, &Log::new(store.folder.clone()), request, &mut events);
     if show_progress {
         let _ = write!(io::stderr(), "\r{:<60}\r", "");

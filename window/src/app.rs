@@ -3,6 +3,7 @@
 use crate::apps::{Apps, System};
 use crate::appsview::AppsView;
 use crate::art::Art;
+use crate::browse::search_box;
 use crate::ring::{self, Geometry, LEVELS};
 use crate::saved::{self, KINDS, Looks, Narrow, Saved};
 use crate::theme::{self, CREAM as PAPER, DIM, LIVE, PANEL};
@@ -15,10 +16,10 @@ use drabscan::report::{self, Row, Selection};
 use drabscan::scan::Progress;
 use drabscan::search::Order;
 use drabscan::text::{self, count, number, printable, size};
-use drabscan::volumes::path_key;
+use drabscan::volumes::{Room, path_key};
 use eframe::egui::{
-    self, Align, Color32, FontId, Key, Layout, PopupCloseBehavior, Rect, RichText, Role, Sense,
-    TextStyle, Ui, WidgetInfo, pos2, vec2,
+    self, Align, Color32, FontId, Key, Layout, Modifiers, PopupCloseBehavior, Rect, RichText, Role,
+    Sense, TextStyle, Ui, WidgetInfo, pos2, vec2,
 };
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -104,6 +105,7 @@ pub(crate) enum Action {
     Export,
     Focus(usize),
     ChooseFolder,
+    Scan(Vec<PathBuf>),
     ScanTicked,
     Cancel,
     Retry,
@@ -118,6 +120,19 @@ pub(crate) enum Action {
     Up,
 }
 
+/// The scan that opening the window starts by itself, of drives of this
+/// computer only.
+enum Refresh {
+    /// It starts as soon as nothing else is scanning.
+    Due,
+    Running {
+        cancel: Arc<AtomicBool>,
+        /// Whether any folder of it has been saved.
+        changed: bool,
+    },
+    Done,
+}
+
 pub struct App {
     pub(crate) store: Store,
     pub(crate) back: Back,
@@ -130,6 +145,14 @@ pub struct App {
     pub(crate) art: Art,
     /// The path of the item in the list that was clicked.
     pub(crate) chosen: Option<Vec<u8>>,
+    /// The line to scroll to, when the keys moved the choice.
+    pub(crate) bring: Option<usize>,
+    /// When they last did, on the window's clock.
+    pub(crate) moved: Option<f64>,
+    /// How many items stand side by side in the list.
+    pub(crate) across: usize,
+    /// Whether the search box is to be typed in next.
+    to_search: bool,
     /// Whether the less used filters are showing.
     advanced: bool,
     saved: Vec<Saved>,
@@ -150,6 +173,8 @@ pub struct App {
     picked: Option<Item>,
 
     drives_open: bool,
+    /// Whether the next loading may close the drive list.
+    tidy: bool,
     ticked: BTreeSet<PathBuf>,
 
     query: String,
@@ -161,6 +186,9 @@ pub struct App {
     archive: Option<(String, Vec<Row>)>,
 
     cancel: Option<Arc<AtomicBool>>,
+    refresh: Refresh,
+    /// Asked for while a refresh was running, and next in turn.
+    next: Option<(Vec<PathBuf>, bool)>,
     progress: String,
     step: Option<Progress>,
     messages: Vec<String>,
@@ -191,6 +219,10 @@ impl App {
             looks: saved::load_looks(&store_folder),
             art,
             chosen: None,
+            bring: None,
+            moved: None,
+            across: 1,
+            to_search: false,
             advanced: false,
             saved: saved::load(&store_folder),
             save_as: String::new(),
@@ -205,6 +237,7 @@ impl App {
             shape: None,
             picked: None,
             drives_open: true,
+            tidy: true,
             ticked: BTreeSet::new(),
             query: String::new(),
             found: None,
@@ -213,6 +246,8 @@ impl App {
             idle: "6m".into(),
             archive: None,
             cancel: None,
+            refresh: Refresh::Due,
+            next: None,
             progress: String::new(),
             step: None,
             messages: Vec::new(),
@@ -226,7 +261,35 @@ impl App {
     /// Whether anything is still being worked on.
     pub fn busy(&self) -> bool {
         let apps = self.apps.loading || self.apps.running.is_some();
-        self.loading || self.searching || self.saving || self.cancel.is_some() || apps
+        self.loading
+            || self.searching
+            || self.saving
+            || self.scanning()
+            || self.refreshing()
+            || apps
+    }
+
+    /// Whether a scan that was asked for is running.
+    fn scanning(&self) -> bool {
+        self.cancel.is_some() || self.next.is_some()
+    }
+
+    /// Whether the drives of this computer are being brought up to date.
+    pub fn refreshing(&self) -> bool {
+        matches!(self.refresh, Refresh::Running { .. })
+    }
+
+    /// The name of the line that is chosen in the list of files.
+    pub fn chosen_name(&self) -> Option<String> {
+        let path = printable(self.chosen.as_ref()?);
+        path.rsplit(['/', '\\']).next().map(str::to_string)
+    }
+
+    /// Puts this folder in the middle of the ring, if it was scanned.
+    pub fn go_to(&mut self, folder: &[u8]) {
+        if let Some(found) = self.data.as_ref().and_then(|d| d.map.find(folder)) {
+            self.focus = found;
+        }
     }
 
     pub fn files_shown(&self) -> u64 {
@@ -275,14 +338,8 @@ impl App {
         Some(shape.point(turn, radius))
     }
 
+    /// Reads the saved scans again. What is shown stays until they are here.
     fn reload(&mut self) {
-        // Let go of the old answers first, so two sets are never held at once.
-        self.data = None;
-        self.found = None;
-        self.archive = None;
-        self.slices_of = None;
-        self.picked = None;
-        self.focus = 0;
         self.loading = true;
         self.loaded += 1;
         work::load(self.store.clone_folder(), self.back.clone());
@@ -291,7 +348,13 @@ impl App {
     /// Scans these folders one after another. Naming a network drive here is
     /// what picks it.
     pub fn scan(&mut self, paths: Vec<PathBuf>, replace: bool) {
-        if paths.is_empty() || self.cancel.is_some() {
+        if paths.is_empty() || self.scanning() {
+            return;
+        }
+        if let Refresh::Running { cancel, .. } = &self.refresh {
+            // What was asked for goes first, and the refresh starts over after.
+            cancel.store(true, Ordering::Relaxed);
+            self.next = Some((paths, replace));
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -300,19 +363,64 @@ impl App {
         self.refused.clear();
         self.progress = "Starting…".into();
         self.step = None;
-        work::scan(self.store.clone_folder(), Scan { paths, replace, cancel }, self.back.clone());
+        let scan = Scan { paths, replace, refresh: false, cancel };
+        work::scan(self.store.clone_folder(), scan, self.back.clone());
+    }
+
+    /// Brings the drives of this computer up to date, once for each opening of
+    /// the window. Network drives wait for their own button.
+    fn start_refresh(&mut self) {
+        if !matches!(self.refresh, Refresh::Due) || self.scanning() {
+            return;
+        }
+        let paths = self.data.as_ref().map_or(Vec::new(), |d| d.refreshable.clone());
+        if !self.looks.refresh || paths.is_empty() {
+            self.refresh = Refresh::Done;
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.refresh = Refresh::Running { cancel: cancel.clone(), changed: false };
+        self.progress = "Starting…".into();
+        let scan = Scan { paths, replace: false, refresh: true, cancel };
+        work::scan(self.store.clone_folder(), scan, self.back.clone());
+    }
+
+    /// Takes over a new reading of the saved scans, and keeps the place in the
+    /// ring and in the lists.
+    fn loaded(&mut self, data: Data) {
+        self.loading = false;
+        for problem in &data.problems {
+            if !self.messages.contains(problem) {
+                self.messages.push(problem.clone());
+            }
+        }
+        let before = self.data.replace(data);
+        let place = |d: &Data| d.map.item_path(Item::Folder(self.focus));
+        // The very top stays the top, whatever is under it now.
+        let folder = before.as_ref().filter(|_| self.focus != 0).and_then(place);
+        self.focus = 0;
+        if let Some(folder) = folder {
+            self.go_to(&folder);
+        }
+        self.slices_of = None;
+        self.picked = None;
+        if self.archive.is_some() {
+            self.suggest();
+        }
+        self.search();
+        self.start_refresh();
     }
 
     fn receive(&mut self) {
         while let Ok(message) = self.inbox.try_recv() {
             match message {
                 Message::Loaded(data) => {
-                    self.loading = false;
-                    self.messages.extend(data.problems.iter().cloned());
                     // With something to look at, the drive list gets out of the way.
-                    self.drives_open = data.scans.is_empty();
-                    self.data = Some(*data);
-                    self.search();
+                    if self.tidy {
+                        self.drives_open = data.scans.is_empty();
+                        self.tidy = false;
+                    }
+                    self.loaded(*data);
                 }
                 Message::Found(found) => {
                     self.searching = false;
@@ -333,6 +441,13 @@ impl App {
                 Message::Scan(Event::LogProblem(e)) => {
                     self.messages.push(format!("Could not write to the log: {e}"));
                 }
+                // Stopped by its button or by another scan, and nothing was lost.
+                Message::Scanned(_, Err(failed)) if failed.cancelled && self.refreshing() => {}
+                Message::Scanned(_, Ok(_)) if self.refreshing() => {
+                    if let Refresh::Running { changed, .. } = &mut self.refresh {
+                        *changed = true;
+                    }
+                }
                 Message::Scanned(path, Ok(words)) => {
                     let shown = printable(path.as_os_str().as_encoded_bytes());
                     self.messages.push(format!("Scanned {shown}: {words}"));
@@ -348,10 +463,21 @@ impl App {
                     });
                 }
                 Message::ScansEnded => {
-                    self.cancel = None;
                     self.progress.clear();
                     self.step = None;
-                    self.reload();
+                    if let Refresh::Running { changed, .. } = self.refresh {
+                        self.refresh = Refresh::Done;
+                        if let Some((paths, replace)) = self.next.take() {
+                            self.refresh = Refresh::Due;
+                            self.scan(paths, replace);
+                        } else if changed {
+                            self.reload();
+                        }
+                    } else {
+                        self.cancel = None;
+                        self.tidy = true;
+                        self.reload();
+                    }
                 }
                 Message::Apps(list, problems) => {
                     self.apps.loaded(list, problems);
@@ -539,7 +665,7 @@ impl App {
         let cells = |line: Line| {
             let path = line.place.map_or(String::new(), |(p, _)| printable(&p));
             let bytes = line.bytes.map_or(String::new(), |b| b.to_string());
-            vec![line.title, path, bytes, String::new(), line.detail]
+            vec![line.title, path, bytes, String::new(), line.detail, String::new()]
         };
         Some(Export::Rows(self.lines().into_iter().map(cells).collect()))
     }
@@ -610,6 +736,12 @@ impl App {
                     let files = count(data.map.files(0), "file");
                     let words = format!("{} in {files}", size(data.map.size(0)));
                     ui.label(RichText::new(words).monospace().color(DIM));
+                    // Of several scans, the one that is most out of date.
+                    if let Some(oldest) = data.scans.iter().map(|s| s.scanned_at).min() {
+                        let what = if data.scans.len() == 1 { "scanned" } else { "oldest scan" };
+                        let words = format!("{what} {}  · ", text::age(text::now(), oldest));
+                        ui.label(RichText::new(words).color(DIM).small());
+                    }
                 });
             }
         });
@@ -618,6 +750,16 @@ impl App {
     fn footer(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         if self.cancel.is_some() && scanfx::show(ui, self.step.as_ref(), &self.progress) {
             actions.push(Action::Cancel);
+        }
+        if self.refreshing() {
+            ui.horizontal(|ui| {
+                let words =
+                    format!("Bringing this computer's drives up to date. {}", self.progress);
+                ui.label(RichText::new(words).color(DIM));
+                if ui.small_button("Stop").clicked() {
+                    actions.push(Action::Cancel);
+                }
+            });
         }
         for message in self.messages.iter().rev().take(4).rev() {
             ui.label(message);
@@ -644,11 +786,19 @@ impl App {
 
     fn drives(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.heading("Drives");
-        ui.label(RichText::new("Nothing is read until you tick it and scan.").color(DIM));
+        let rule = "A drive is first read when you tick it and scan. \
+                    A network drive is only ever read when you ask.";
+        ui.add(egui::Label::new(RichText::new(rule).color(DIM)).wrap());
         let Some(data) = &self.data else { return };
         let now = text::now();
-        let scanning = self.cancel.is_some();
-        egui::ScrollArea::vertical().max_height(ui.available_height() - 40.0).show(ui, |ui| {
+        let scanning = self.scanning();
+        let mut again = |ui: &mut Ui, scans: &[PathBuf]| {
+            let button = egui::Button::new("Refresh").small();
+            if ui.add_enabled(!scanning, button).on_hover_text("Scan it again").clicked() {
+                actions.push(Action::Scan(scans.to_vec()));
+            }
+        };
+        egui::ScrollArea::vertical().max_height(ui.available_height() - 90.0).show(ui, |ui| {
             for drive in &data.drives {
                 let mut on = self.ticked.contains(&drive.path);
                 let name = printable(drive.path.as_os_str().as_encoded_bytes());
@@ -662,9 +812,34 @@ impl App {
                 let kind = if drive.network { "network" } else { "local" };
                 let from = printable(drive.source.as_bytes());
                 let detail = format!("{kind}, {}  {from}", drive.status.words(now));
-                ui.indent(&drive.path, |ui| ui.label(RichText::new(detail).color(DIM).small()));
+                ui.indent(&drive.path, |ui| {
+                    ui.label(RichText::new(detail).color(DIM).small());
+                    if let Some(room) = &drive.room {
+                        fullness(ui, room);
+                    }
+                    if !drive.scans.is_empty() {
+                        again(ui, &drive.scans);
+                    }
+                });
+            }
+            if !data.elsewhere.is_empty() {
+                ui.add_space(6.0);
+                ui.label(RichText::new("Scanned, but not in the list above").color(DIM));
+            }
+            for scan in &data.elsewhere {
+                ui.label(printable(scan.path.as_os_str().as_encoded_bytes()));
+                let kind = if scan.network { "network" } else { "not connected" };
+                let detail = format!("{kind}, scanned {}", text::age(now, scan.scanned_at));
+                ui.indent(&scan.path, |ui| {
+                    ui.label(RichText::new(detail).color(DIM).small());
+                    again(ui, std::slice::from_ref(&scan.path));
+                });
             }
         });
+        let words = "Refresh this computer's drives when drabscan opens";
+        if ui.checkbox(&mut self.looks.refresh, words).changed() {
+            self.keep_looks();
+        }
         let ready = !self.ticked.is_empty() && !scanning;
         if ui.add_enabled(ready, egui::Button::new("Scan ticked drives")).clicked() {
             actions.push(Action::ScanTicked);
@@ -678,7 +853,12 @@ impl App {
         };
         if data.map.size(0) == 0 {
             ui.centered_and_justified(|ui| {
-                ui.label("Nothing to show yet.\nScan a folder, or tick a drive and scan it.")
+                ui.vertical_centered(|ui| {
+                    ui.add_space((ui.available_height() / 2.0 - 40.0).max(0.0));
+                    ui.label(RichText::new("Know what is down there.").font(theme::display(26.0)));
+                    let what = "Nothing to show yet. Scan a folder, or tick a drive and scan it.";
+                    ui.label(RichText::new(what).color(DIM));
+                })
             });
             return;
         }
@@ -881,6 +1061,18 @@ impl App {
             entry(ui, "Bigger than", "1GB", 56.0, &mut narrow.over);
             entry(ui, "Smaller than", "10GB", 56.0, &mut narrow.under_size);
         });
+        // Folders have no date of their own to ask about.
+        ui.add_enabled_ui(!narrow.no_files, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let mut entry = |ui: &mut Ui, name: &str, hint: &str, text: &mut String| {
+                    let label = ui.label(name);
+                    let edit = egui::TextEdit::singleline(text).hint_text(hint).desired_width(96.0);
+                    changed |= ui.add(edit).labelled_by(label.id).changed();
+                };
+                entry(ui, "Changed from", "2025-01-31", &mut narrow.changed_from);
+                entry(ui, "to", "2025-06", &mut narrow.changed_to);
+            });
+        });
         ui.horizontal_wrapped(|ui| {
             changed |= ui.checkbox(&mut narrow.match_case, "Match case").changed();
             changed |= ui.checkbox(&mut narrow.whole_word, "Whole word").changed();
@@ -922,12 +1114,17 @@ impl App {
                 ui.horizontal(|ui| {
                     let label = ui.label("Name");
                     let edit = egui::TextEdit::singleline(&mut self.query)
+                        .id(search_box())
                         .hint_text(
                             "Search everything: words in the name, or a pattern such as *.mov",
                         )
                         .margin(egui::Margin::symmetric(10, 7))
                         .desired_width(f32::INFINITY);
-                    if ui.add(edit).labelled_by(label.id).changed() {
+                    let edit = ui.add(edit).labelled_by(label.id);
+                    if std::mem::take(&mut self.to_search) {
+                        edit.request_focus();
+                    }
+                    if edit.changed() {
                         self.search();
                     }
                 });
@@ -978,6 +1175,7 @@ impl App {
                 if let Some((words, _)) = &self.archive {
                     ui.label(RichText::new(words).color(LIVE));
                 }
+                ui.label(RichText::new("Here be large files.").color(DIM).small());
             }
             _ => {}
         }
@@ -1024,12 +1222,17 @@ impl App {
                     self.scan(vec![folder], false);
                 }
             }
+            Action::Scan(paths) => self.scan(paths, false),
             Action::ScanTicked => {
                 let ticked = std::mem::take(&mut self.ticked);
                 self.scan(ticked.into_iter().collect(), false);
             }
             Action::Cancel => {
-                if let Some(cancel) = &self.cancel {
+                let running = match &self.refresh {
+                    Refresh::Running { cancel, .. } => Some(cancel),
+                    _ => self.cancel.as_ref(),
+                };
+                if let Some(cancel) = running {
                     cancel.store(true, Ordering::Relaxed);
                     self.progress = "Cancelling…".into();
                 }
@@ -1059,7 +1262,10 @@ impl App {
             }
             Action::ReadApps => self.read_apps(),
             Action::Uninstall => self.uninstall(),
-            Action::Choose(path) => self.chosen = Some(path),
+            Action::Choose(path) => {
+                self.chosen = Some(path);
+                self.moved = None;
+            }
             Action::Order(order) => {
                 self.order = order;
                 self.search();
@@ -1077,6 +1283,14 @@ impl eframe::App for App {
         self.receive();
         self.art.receive(ui.ctx());
         let mut actions = Vec::new();
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+            self.show(Tab::Find);
+            self.to_search = true;
+        }
+        let list = matches!(self.view, View::Files | View::Split) && self.tab == Tab::Find;
+        if list {
+            self.keys(ui, &mut actions);
+        }
         egui::Panel::top("header").show(ui, |ui| self.header(ui, &mut actions));
         egui::Panel::bottom("footer").show(ui, |ui| self.footer(ui, &mut actions));
         if self.drives_open && self.view != View::Apps {
@@ -1243,6 +1457,20 @@ fn places(ui: &mut Ui, data: Option<&Data>, chosen: &mut Vec<Vec<u8>>) -> bool {
             }
         });
     changed
+}
+
+/// A bar of how much of a drive is taken, and the figures.
+fn fullness(ui: &mut Ui, room: &Room) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
+    let taken = 1.0 - room.free as f32 / room.total as f32;
+    let round = egui::CornerRadius::same(2);
+    ui.painter().rect_filled(rect, round, theme::LINE);
+    let part = vec2(rect.width() * taken.clamp(0.0, 1.0), rect.height());
+    // Nearly full is worth a warning.
+    let colour = if taken > 0.9 { theme::LAMP } else { theme::SEA };
+    ui.painter().rect_filled(Rect::from_min_size(rect.min, part), round, colour);
+    let words = format!("{} free of {}", size(room.free), size(room.total));
+    ui.label(RichText::new(words).color(DIM).small());
 }
 
 /// The folder that a path is in. `C:\` and `/` keep their last separator.

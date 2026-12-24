@@ -1,9 +1,48 @@
 # Handoff
 
-## Where it stands: 1.0.0, built and not released (2026-12-24)
+## Where it stands: 1.1.0, being built (2026-12-24)
 
-Branch `claude/project-thread-9xscl9`, made from 0.4.2. It needs a review by a fresh session, then
-the owner's yes to publish.
+Branch `claude/project-thread-g0k1xk`, made from the released 1.0.0. Not released: it needs the new
+icon and look, a review by a fresh session, and then the owner's yes to publish.
+
+What changed since 1.0.0:
+
+- **Refresh on open.** The window shows the saved scans at once and rescans the ones on this computer's
+  own drives in the background (`job::refreshable`, `Request::refresh`, `Refresh` in
+  `window/src/app.rs`). A network drive is refused in three places: the list of what to refresh, the
+  path as typed, and the path once links are followed. A scan the person asks for goes first. A tick
+  under Drives turns it off. Every scanned drive also has its own Refresh button.
+- **Free space** for each local drive, in the window and in `drabscan drives` (`Volumes::room`). A
+  network drive is not asked, so its free space is not shown.
+- **Search:** `a|b`, `date:` with one date or two, "Changed from" and "to" under Advanced, and keys
+  (`App::keys` in `window/src/browse.rs`). The preview waits a third of a second after a key.
+- **`--json`** for `drives`, `report`, `archive`, `find` and `unread` (`src/answers.rs`, `src/json.rs`).
+  Network drives nobody picked are counted and not named, except by `drives`.
+- **Codec** is the last column of a saved list.
+- The tagline is under the title of the README and in the window before the first scan. The line "Here
+  be large files." is under Free up space.
+
+Worth a close look in the review:
+
+- That nothing can reach a network drive without a click. `tests/engine.rs` and the Linux script
+  cover the engine; the window is covered by `window/tests/window.rs` with a pretend share.
+- The three system calls for free space, above all `GetDiskFreeSpaceExW` on an empty card reader.
+- `looks_like_another_disk` in `src/job.rs` is a guess: it stops a refresh only when nothing from the
+  top of the old scan is there any more. Two disks that share a folder name get past it.
+- While a refresh runs, the old scan, the one being made and the one on screen are all in memory. The
+  same was true of a rescan before, but now it happens at each opening.
+
+Not measured or tried: how long a refresh of a large real drive takes, and anything by hand on a real
+PC, Mac or share.
+
+Left for later on purpose: the MCP server (waits for the owner's trial) and live updates while the
+window is open (1.2).
+
+Release steps are the ones under 1.0.0.
+
+## 1.0.0, released 2026-12-24
+
+Branch `claude/project-thread-9xscl9`, made from 0.4.2.
 
 What changed since 0.4.2:
 

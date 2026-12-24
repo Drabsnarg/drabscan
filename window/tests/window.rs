@@ -31,11 +31,16 @@ impl Setup {
         fs::copy(from, to).unwrap();
     }
 
-    fn window(&self) -> Harness<'static, App> {
+    /// A window that has only just been opened.
+    fn opening(&self) -> Harness<'static, App> {
         let store = Store { folder: self.keep.path().join("data") };
-        let mut window = Harness::builder()
+        Harness::builder()
             .with_size([1280.0, 800.0])
-            .build_eframe(move |cc| App::new(cc.egui_ctx.clone(), store));
+            .build_eframe(move |cc| App::new(cc.egui_ctx.clone(), store))
+    }
+
+    fn window(&self) -> Harness<'static, App> {
+        let mut window = self.opening();
         settle(&mut window);
         window
     }
@@ -145,6 +150,122 @@ fn the_list_on_screen_can_be_saved() {
 }
 
 #[test]
+fn a_saved_search_names_the_codec_of_each_file() {
+    let s = Setup::new();
+    let mut window = s.scanned();
+    window.state_mut().show(Tab::Find);
+    settle(&mut window);
+    let to = s.keep.path().join("found.csv");
+    window.state_mut().export_to(&to);
+    settle(&mut window);
+    let text = fs::read_to_string(to).unwrap();
+    // Last, so that the columns before it stay where they were.
+    assert!(text.contains("Name,Path,Bytes,Modified,Details,Codec\r\n"), "{text}");
+    let line = |name: &str| text.lines().find(|l| l.starts_with(name)).unwrap().to_string();
+    assert!(line("a.mov").ends_with(",ProRes 422 HQ"), "{text}");
+    assert!(line("b.mp4").ends_with(",H.264"), "{text}");
+    assert!(line("Harbor Film").ends_with("folder,"), "{text}");
+}
+
+#[test]
+fn opening_the_window_brings_a_local_scan_up_to_date() {
+    let s = Setup::new();
+    drop(s.scanned());
+    s.sample("Night Market/new.mp4", "h264.mp4");
+    let window = s.window();
+    assert_eq!(window.state().files_shown(), 3);
+}
+
+#[test]
+fn a_network_scan_waits_for_its_refresh_button() {
+    let s = Setup::new();
+    drop(s.scanned());
+    // As if the folder had been on a share when it was scanned.
+    let store = Store { folder: s.keep.path().join("data") };
+    let mut index = store.load_all().unwrap().0.remove(0);
+    index.network = true;
+    store.save(&index).unwrap();
+    s.sample("Night Market/new.mp4", "h264.mp4");
+    let mut window = s.window();
+    assert_eq!(window.state().files_shown(), 2, "not read again by itself");
+    window.get_by_label("Drives").click();
+    window.run_steps(3);
+    window.get_by_label("Refresh").click();
+    window.run_steps(3);
+    settle(&mut window);
+    // Read now, and refused because it is no network drive any more.
+    window.get_by_label_contains("was a network drive before");
+}
+
+#[test]
+fn refreshing_on_open_can_be_turned_off_and_stays_off() {
+    let s = Setup::new();
+    let mut window = s.scanned();
+    window.get_by_label("Drives").click();
+    window.run_steps(3);
+    window.get_by_label_contains("Refresh this computer").click();
+    window.run_steps(3);
+    drop(window);
+    s.sample("Night Market/new.mp4", "h264.mp4");
+    assert_eq!(s.window().state().files_shown(), 2);
+}
+
+/// The answers of the last scan are there to be used while a new one runs, and
+/// the place in the ring is kept when they are swapped.
+#[test]
+fn a_refresh_does_not_get_in_the_way() {
+    let s = Setup::new();
+    drop(s.scanned());
+    let mut window = s.opening();
+    let start = Instant::now();
+    while window.state().files_shown() == 0 {
+        assert!(start.elapsed() < Duration::from_secs(60));
+        window.step();
+    }
+    let film = s.media().join("Harbor Film");
+    window.state_mut().go_to(film.as_os_str().as_encoded_bytes());
+    settle(&mut window);
+    window.state_mut().scan(vec![s.media()], false);
+    settle(&mut window);
+    assert_eq!(window.state().focus_name(), "Harbor Film");
+    window.get_by_label_contains("scanned just now");
+}
+
+#[test]
+fn a_scan_that_is_asked_for_goes_before_a_refresh() {
+    let s = Setup::new();
+    drop(s.scanned());
+    s.sample("Night Market/new.mp4", "h264.mp4");
+    let other = s.keep.path().join("other");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("c.txt"), "made up").unwrap();
+    let mut window = s.opening();
+    let start = Instant::now();
+    while window.state().files_shown() == 0 {
+        assert!(start.elapsed() < Duration::from_secs(60));
+        window.step();
+    }
+    window.state_mut().scan(vec![other], false);
+    settle(&mut window);
+    // The scan that was asked for, and the refresh, which was not forgotten.
+    assert_eq!(window.state().files_shown(), 4);
+}
+
+#[test]
+fn drives_show_how_full_they_are() {
+    let s = Setup::new();
+    let window = s.window();
+    assert!(window.query_all_by_label_contains(" free of ").next().is_some());
+}
+
+#[test]
+fn an_empty_window_says_what_it_is_for() {
+    let s = Setup::new();
+    let window = s.window();
+    window.get_by_label("Know what is down there.");
+}
+
+#[test]
 fn saved_scans_are_there_when_the_window_opens_again() {
     let s = Setup::new();
     drop(s.scanned());
@@ -216,6 +337,7 @@ fn picture() {
             window.run_steps(2);
             window.get_by_label("Advanced").click();
         }
+        "drives" => window.get_by_label("Drives").click(),
         "archive" => window.state_mut().show(Tab::Archive),
         "scanning" => {
             let folder = std::env::var_os("DRABSCAN_SHOT_SCAN").expect("set DRABSCAN_SHOT_SCAN");

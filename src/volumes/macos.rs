@@ -1,9 +1,10 @@
 //! Asks the system for its mount table with getfsstat(2).
 
-use super::{Drive, Kind};
-use std::ffi::{CStr, OsStr};
+use super::{Drive, Kind, Room};
+use std::ffi::{CStr, CString, OsStr};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
 pub fn drives() -> io::Result<Vec<Drive>> {
     // MNT_NOWAIT returns what the system already knows, without asking any server.
@@ -21,6 +22,19 @@ pub fn drives() -> io::Result<Vec<Drive>> {
     // SAFETY: the system filled in `count` entries, and never more than fit.
     unsafe { table.set_len((count as usize).min(table.capacity())) };
     Ok(table.iter().map(drive).collect())
+}
+
+pub fn room(path: &Path) -> io::Result<Room> {
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: a plain struct, which the call fills if it succeeds.
+    let mut found: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: the path ends with a zero.
+    if unsafe { libc::statfs(path.as_ptr(), &mut found) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let block = found.f_bsize as u64;
+    let bytes = |blocks: u64| blocks.saturating_mul(block);
+    Ok(Room { free: bytes(found.f_bavail as u64), total: bytes(found.f_blocks as u64) })
 }
 
 /// Notices when something is mounted or unmounted, by comparing the short list

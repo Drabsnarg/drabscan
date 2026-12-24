@@ -2,6 +2,7 @@
 
 use drabscan::index::Store;
 use drabscan_window::app::{App, Tab, View};
+use eframe::egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use std::fs;
@@ -255,4 +256,123 @@ fn up_from_a_folder_that_was_also_scanned_alone_stays_in_the_outer_scan() {
     assert_eq!(window.state().found(), 2);
     press(&mut window, "⬆ Up a level");
     assert_eq!(window.state().found(), 3, "the media folder");
+}
+
+fn key(window: &mut Harness<'static, App>, modifiers: Modifiers, key: Key) {
+    window.key_press_modifiers(modifiers, key);
+    window.run_steps(3);
+    settle(window);
+}
+
+#[test]
+fn the_list_can_be_used_from_the_keyboard() {
+    let (_keep, mut window) = scanned();
+    window.state_mut().show(Tab::Project);
+    window.run_steps(3);
+    key(&mut window, Modifiers::COMMAND, Key::F);
+    assert_eq!(window.state().tab(), Tab::Find);
+    assert!(window.get_by_label("Name").is_focused());
+    window.get_by_label("Name").type_text("type:folder");
+    window.run_steps(2);
+    settle(&mut window);
+    assert_eq!(window.state().found(), 2);
+
+    // Night Market is the larger of the two folders.
+    let chosen = |window: &Harness<'static, App>| window.state().chosen_name();
+    assert_eq!(chosen(&window), None);
+    key(&mut window, Modifiers::NONE, Key::ArrowDown);
+    let first = chosen(&window).unwrap();
+    key(&mut window, Modifiers::NONE, Key::ArrowDown);
+    let second = chosen(&window).unwrap();
+    assert_ne!(first, second);
+    key(&mut window, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(chosen(&window), Some(second), "it stops at the end");
+    key(&mut window, Modifiers::NONE, Key::ArrowUp);
+    assert_eq!(chosen(&window), Some(first.clone()));
+
+    key(&mut window, Modifiers::NONE, Key::Enter);
+    let inside = if first == "Harbor Film" { 1 } else { 2 };
+    assert_eq!(window.state().found(), inside, "Enter goes into the folder");
+    key(&mut window, Modifiers::ALT, Key::ArrowUp);
+    assert_eq!(window.state().found(), 6, "the whole media folder");
+}
+
+#[test]
+fn tiles_are_walked_in_rows_and_columns() {
+    let (_keep, mut window) = scanned();
+    window.state_mut().set_view(View::Files);
+    window.state_mut().show(Tab::Find);
+    window.run_steps(3);
+    press(&mut window, "Tiles");
+    key(&mut window, Modifiers::NONE, Key::ArrowDown);
+    let first = window.state().chosen_name();
+    assert!(first.is_some());
+    key(&mut window, Modifiers::NONE, Key::ArrowRight);
+    let second = window.state().chosen_name();
+    assert_ne!(first, second);
+    key(&mut window, Modifiers::NONE, Key::ArrowUp);
+    assert_eq!(window.state().chosen_name(), second, "nothing is above the top row");
+    key(&mut window, Modifiers::NONE, Key::ArrowLeft);
+    assert_eq!(window.state().chosen_name(), first);
+}
+
+#[test]
+fn a_chosen_line_out_of_sight_is_brought_into_view() {
+    let (keep, mut window) = scanned();
+    let media = keep.path().join("media");
+    for n in 0..200 {
+        fs::write(media.join(format!("n{n:03}.txt")), "made up").unwrap();
+    }
+    window.state_mut().scan(vec![media], false);
+    settle(&mut window);
+    window.state_mut().set_view(View::Files);
+    key(&mut window, Modifiers::COMMAND, Key::F);
+    window.get_by_label("Name").type_text("type:file n");
+    window.run_steps(2);
+    settle(&mut window);
+    for _ in 0..80 {
+        window.key_press(Key::ArrowDown);
+        window.step();
+    }
+    window.run_steps(10);
+    let name = window.state().chosen_name().unwrap();
+    assert!(
+        window.query_all_by_label_contains(&format!("{name}, ")).next().is_some(),
+        "{name} is on screen"
+    );
+}
+
+#[test]
+fn keys_that_belong_to_another_box_are_left_to_it() {
+    let (_keep, mut window) = scanned();
+    window.state_mut().show(Tab::Find);
+    window.run_steps(3);
+    press(&mut window, "Advanced");
+    window.get_by_label("Type").focus();
+    window.run_steps(2);
+    key(&mut window, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(window.state().chosen_name(), None);
+}
+
+#[test]
+fn two_boxes_ask_for_the_files_changed_between_two_dates() {
+    let (_keep, mut window) = scanned();
+    window.state_mut().set_view(View::Files);
+    window.state_mut().show(Tab::Find);
+    window.run_steps(3);
+    press(&mut window, "Advanced");
+    let write = |window: &mut Harness<'static, App>, label: &str, text: &str| {
+        window.get_by_label(label).focus();
+        window.run_steps(2);
+        window.get_by_label(label).type_text(text);
+        window.run_steps(2);
+        settle(window);
+    };
+    write(&mut window, "Changed from", "2020-01-01");
+    assert_eq!(window.state().found(), 4, "all four files, and no folders");
+    write(&mut window, "to", "2021");
+    assert_eq!(window.state().found(), 0);
+    press(&mut window, "Clear filters");
+    write(&mut window, "to", "tomorrow");
+    window.get_by_label_contains("is not a date");
 }

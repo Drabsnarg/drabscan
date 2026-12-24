@@ -1,11 +1,14 @@
 //! A scan from start to saved, with the rules that protect the last good one.
 //! The terminal and the window both go through here.
 
-use crate::index::{Index, Store};
+use crate::index::{Index, Store, key};
 use crate::log::Log;
 use crate::scan::{self, Options, Progress, Summary};
 use crate::text::{self, printable};
-use crate::volumes::{Kind, Volumes, Watcher, plain_bytes, resolve};
+use crate::volumes::{
+    Drive, Kind, Room, Volumes, Watcher, exact, path_key, plain_bytes, resolve, stored_path,
+};
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -20,6 +23,10 @@ pub struct Request<'a> {
     pub replace: bool,
     /// Set this to stop the scan.
     pub cancel: Option<&'a AtomicBool>,
+    /// Nobody asked for this scan: the program is bringing an earlier one of a
+    /// drive of this computer up to date. It never reads a network drive, and
+    /// never a place that was not scanned before.
+    pub refresh: bool,
 }
 
 pub enum Event {
@@ -73,6 +80,10 @@ pub fn scan(
     result
 }
 
+fn waits(shown: &str) -> Failed {
+    format!("{shown} is on a network drive, so it waits until you scan it.").into()
+}
+
 fn attempt(
     store: &Store,
     log: &Log,
@@ -88,7 +99,13 @@ fn attempt(
         Ok((watcher, volumes)) => (Mutex::new(watcher), volumes),
         Err(e) => return Err(format!("The system did not say which drives it has: {e}").into()),
     };
+    if request.refresh && volumes.is_network(typed) {
+        return Err(waits(&shown));
+    }
     let root = resolve(typed).map_err(|e| format!("Cannot open {shown}: {e}"))?;
+    if request.refresh && volumes.is_network(&root) {
+        return Err(waits(&shown));
+    }
     if volumes.is_network(&root) {
         events(Event::Network(shown.clone()));
     }
@@ -114,11 +131,22 @@ fn attempt(
             "{shown} was a network drive before and is not connected now. The previous scan is kept."
         )));
     }
+    let mut typed = std::path::absolute(typed).unwrap_or(root.clone());
+    if request.refresh {
+        let Some(old) = &old else {
+            return Err(format!("{shown} has no scan to bring up to date.").into());
+        };
+        if looks_like_another_disk(old, &root) {
+            return Err(keeps(format!(
+                "{shown} looks like another disk than the one scanned before. The previous scan is kept."
+            )));
+        }
+        typed = stored_path(&old.typed).unwrap_or(typed);
+    }
     store.remove_leftovers();
     if let Err(e) = log.started(&plain_bytes(&root)) {
         events(Event::LogProblem(e.to_string()));
     }
-    let typed = std::path::absolute(typed).unwrap_or(root.clone());
 
     let mut progress = |now: Progress| events(Event::Progress(now));
     // Losing one of these saves costs nothing yet, and the last one reports its error.
@@ -187,21 +215,32 @@ pub struct DriveRow {
     pub network: bool,
     pub source: String,
     pub status: Status,
+    /// How full it is, for a drive of this computer.
+    pub room: Option<Room>,
+    /// The scans of it, or of folders on it, by the names they were given.
+    pub scans: Vec<PathBuf>,
+}
+
+/// For comparing only: a name that is not valid text loses some detail here.
+fn stored(path: &[u8]) -> PathBuf {
+    PathBuf::from(&*String::from_utf8_lossy(path))
+}
+
+fn drive_of<'v>(index: &Index, volumes: &'v Volumes) -> Option<&'v Drive> {
+    let by_name = volumes.containing(&stored(&index.typed));
+    by_name.or(volumes.containing(&stored(&index.root)))
 }
 
 /// Every drive that holds files, from the system's own list and the saved
-/// scans. No drive is touched.
+/// scans. Drives of this computer are asked how full they are, and network
+/// drives are not touched.
 pub fn drive_list(indexes: &[Index], volumes: &Volumes) -> Vec<DriveRow> {
-    // Only for comparing: a name that is not valid text loses some detail here.
-    let stored = |path: &[u8]| PathBuf::from(&*String::from_utf8_lossy(path));
     let drives = volumes.drives.iter().filter(|d| d.kind != Kind::System);
     drives
         .map(|drive| {
             let path = drive.path.as_os_str().as_encoded_bytes();
-            let on_drive = |i: &Index| {
-                let by_name = volumes.containing(&stored(&i.typed));
-                by_name.or(volumes.containing(&stored(&i.root))) == Some(drive)
-            };
+            let on_drive = |i: &Index| drive_of(i, volumes) == Some(drive);
+            let scans = indexes.iter().filter(|i| on_drive(i));
             let status = match indexes.iter().find(|i| i.covers(path)) {
                 Some(index) => Status::Scanned(index.scanned_at),
                 None if indexes.iter().any(on_drive) => Status::Partly,
@@ -212,9 +251,70 @@ pub fn drive_list(indexes: &[Index], volumes: &Volumes) -> Vec<DriveRow> {
                 network: drive.kind == Kind::Network,
                 source: drive.source.clone(),
                 status,
+                room: volumes.room(drive),
+                scans: scans.filter_map(|i| stored_path(&i.typed)).collect(),
             }
         })
         .collect()
+}
+
+/// The saved scans that are on no drive of that list, such as a share that was
+/// picked by its address, or a disk that is not connected.
+pub fn off_list<'i>(indexes: &'i [Index], volumes: &Volumes) -> Vec<&'i Index> {
+    indexes.iter().filter(|i| drive_of(i, volumes).is_none()).collect()
+}
+
+/// The scanned folders that can be brought up to date without asking anyone:
+/// those on a drive of this computer, as long as it is the drive that was
+/// there before. No drive is touched to find out.
+pub fn refreshable(indexes: &[Index], volumes: &Volumes) -> Vec<PathBuf> {
+    let local = |index: &&Index| {
+        let root = stored(&index.root);
+        let drive = volumes.containing(&root);
+        !index.network
+            && !volumes.is_network(&root)
+            && drive.is_some_and(|d| d.kind == Kind::Local && path_key(&d.path) == index.drives[0])
+    };
+    let local: Vec<_> = indexes.iter().filter(local).collect();
+    let within = |inner: &Index, outer: &Index| {
+        outer.covers(&inner.root) && outer.drives.contains(&inner.drives[0])
+    };
+    let wanted = local.iter().enumerate().filter(|&(at, index)| {
+        // A scan of the folder around it takes care of this one.
+        !local.iter().enumerate().any(|(other, outer)| {
+            other != at && within(index, outer) && (other < at || !within(outer, index))
+        })
+    });
+    wanted.filter_map(|(_, index)| stored_path(&index.root)).collect()
+}
+
+/// Whether none of what was at the top of a scan is there any more, as when
+/// another disk has taken its drive letter.
+fn looks_like_another_disk(old: &Index, root: &Path) -> bool {
+    // Systems put these on every disk.
+    const EVERYWHERE: [&str; 9] = [
+        "system volume information",
+        "$recycle.bin",
+        "desktop.ini",
+        "lost+found",
+        ".trashes",
+        ".fseventsd",
+        ".spotlight-v100",
+        ".ds_store",
+        ".temporaryitems",
+    ];
+    let telling = |name: &[u8]| {
+        let name = String::from_utf8_lossy(name).to_lowercase();
+        !EVERYWHERE.contains(&&*name)
+    };
+    let folders = old.dirs.iter().skip(1).filter(|d| d.parent == 0).map(|d| &*d.name);
+    let files = (0..old.files.len()).filter(|&f| old.files.dir[f] == 0);
+    let names = folders.chain(files.map(|f| old.file_name(f)));
+    let before: HashSet<_> = names.filter(|name| telling(name)).map(key).collect();
+    // A folder that cannot be listed is for the scan to report.
+    let Ok(now) = std::fs::read_dir(exact(root)) else { return false };
+    !before.is_empty()
+        && !now.flatten().any(|e| before.contains(&key(e.file_name().as_encoded_bytes())))
 }
 
 /// How many folders or files are read at once when the person does not say.

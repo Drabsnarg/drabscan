@@ -35,6 +35,14 @@ pub struct Drive {
     pub source: String,
 }
 
+/// How full a drive is, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Room {
+    /// What this account can still use.
+    pub free: u64,
+    pub total: u64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Volumes {
     pub drives: Vec<Drive>,
@@ -53,6 +61,18 @@ impl Volumes {
             .iter()
             .filter(|d| is_inside(&key, &path_key(&d.path)))
             .max_by_key(|d| path_key(&d.path).len())
+    }
+
+    /// How full a drive of this computer is. A network drive is not asked, nor
+    /// is a disk that lies under one, as the question would reach the server.
+    pub fn room(&self, drive: &Drive) -> Option<Room> {
+        let key = path_key(&drive.path);
+        let shares = self.drives.iter().filter(|d| d.kind == Kind::Network);
+        let under_a_share = shares.into_iter().any(|d| is_inside(&key, &path_key(&d.path)));
+        if drive.kind != Kind::Local || under_a_share {
+            return None;
+        }
+        system::room(&drive.path).ok().filter(|room| room.total > 0)
     }
 
     pub fn is_network(&self, path: &Path) -> bool {
@@ -115,6 +135,19 @@ pub fn resolve(path: &Path) -> io::Result<PathBuf> {
     // Some network drivers cannot resolve a path that they can read fine.
     let full = std::fs::canonicalize(path).or_else(|_| std::path::absolute(path))?;
     Ok(without_verbatim_prefix(full))
+}
+
+/// A stored path as the system takes it, if it can be written that way.
+pub fn stored_path(path: &[u8]) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(std::ffi::OsStr::from_bytes(path).into())
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(path).ok().map(PathBuf::from)
+    }
 }
 
 /// A path as drabscan stores and shows it.

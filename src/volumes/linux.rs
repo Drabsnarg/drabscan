@@ -1,13 +1,27 @@
 //! Reads /proc/self/mountinfo (see proc_pid_mountinfo(5)).
 
-use super::{Drive, Kind};
-use std::ffi::OsString;
+use super::{Drive, Kind, Room};
+use std::ffi::{CString, OsString};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::Path;
 
 pub fn drives() -> io::Result<Vec<Drive>> {
     Ok(parse(&std::fs::read("/proc/self/mountinfo")?))
+}
+
+pub fn room(path: &Path) -> io::Result<Room> {
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: a plain struct, which the call fills if it succeeds.
+    let mut found: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: the path ends with a zero.
+    if unsafe { libc::statfs(path.as_ptr(), &mut found) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let block = found.f_frsize as u64;
+    let bytes = |blocks: u64| blocks.saturating_mul(block);
+    Ok(Room { free: bytes(found.f_bavail as u64), total: bytes(found.f_blocks as u64) })
 }
 
 /// Notices when something is mounted or unmounted. The system flags the open
@@ -89,7 +103,6 @@ fn kind(fs: &str, source: &str) -> Kind {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     #[test]
     fn sorts_mounts_into_kinds() {
