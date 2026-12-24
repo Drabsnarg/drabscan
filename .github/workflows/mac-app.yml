@@ -1,12 +1,12 @@
 name: Mac app
 on:
   push:
-    branches: [claude/drabscan-release, claude/project-thread-xcqtem]
+    branches: [main, "claude/**"]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  dmg:
+  package:
     # Builds both kinds of Mac from an Intel one.
     runs-on: macos-15-intel
     timeout-minutes: 60
@@ -14,10 +14,11 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo test --workspace --locked
       - run: bash scripts/build-mac.sh
+      - run: bash scripts/test-mac-package.sh dist/drabscan-*-mac.pkg
       - uses: actions/upload-artifact@v4
         with:
           name: drabscan-mac
           path: |
-            dist/drabscan-*-mac.dmg
-            dist/drabscan-*-mac.dmg.sha256
+            dist/drabscan-*-mac.pkg
+            dist/drabscan-*-mac.pkg.sha256
           if-no-files-found: error

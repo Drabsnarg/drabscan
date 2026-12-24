@@ -32,16 +32,16 @@ fn file(index: &Index, name: &str) -> usize {
     (0..index.files.len()).find(|&f| index.file_name(f) == name.as_bytes()).unwrap()
 }
 
-/// A long file that is nearly all empty: sparse, or on Windows compressed.
+/// A long file that takes little room: sparse, or on Windows compressed.
 fn hollow(path: &Path) {
-    let file = fs::File::create(path).unwrap();
-    #[cfg(windows)]
-    {
-        let done = std::process::Command::new("compact").arg("/c").arg(path).output().unwrap();
+    if cfg!(windows) {
+        fs::write(path, vec![0; LONG as usize]).unwrap();
+        let done =
+            std::process::Command::new("compact").args(["/c", "/f"]).arg(path).output().unwrap();
         assert!(done.status.success(), "{done:?}");
+    } else {
+        fs::File::create(path).unwrap().set_len(LONG).unwrap();
     }
-    file.set_len(LONG).unwrap();
-    file.sync_all().unwrap();
 }
 
 #[test]

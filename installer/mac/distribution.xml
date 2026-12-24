@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>drabscan</title>
+    <welcome file="welcome.txt" mime-type="text/plain"/>
+    <license file="LICENSE.txt" mime-type="text/plain"/>
+    <options customize="never" require-scripts="false" hostArchitectures="x86_64,arm64"/>
+    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+    <volume-check>
+        <allowed-os-versions><os-version min="11.0"/></allowed-os-versions>
+    </volume-check>
+    <choices-outline><line choice="drabscan"/></choices-outline>
+    <choice id="drabscan" title="drabscan">
+        <pkg-ref id="io.github.drabsnarg.drabscan"/>
+    </choice>
+    <pkg-ref id="io.github.drabsnarg.drabscan">drabscan-component.pkg</pkg-ref>
+</installer-gui-script>

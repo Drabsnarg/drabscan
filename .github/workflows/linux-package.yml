@@ -1,0 +1,27 @@
+name: Linux package
+on:
+  push:
+    branches: [main, "claude/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  deb:
+    # The oldest Ubuntu here, so that it also runs on newer ones.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/build-linux.sh
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb desktop-file-utils
+          desktop-file-validate target/linux/deb/usr/share/applications/*.desktop
+          sudo bash scripts/test-linux-package.sh dist/drabscan_*_amd64.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: drabscan-linux
+          path: |
+            dist/drabscan_*_amd64.deb
+            dist/drabscan_*_amd64.deb.sha256
+          if-no-files-found: error
