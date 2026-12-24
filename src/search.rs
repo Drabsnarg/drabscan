@@ -11,6 +11,8 @@ pub struct Hit {
     pub path: Vec<u8>,
     /// `None` for a folder.
     pub size: Option<u64>,
+    /// How long the file says it is, when it takes less room than that.
+    pub length: Option<u64>,
     /// Nanoseconds since 1970, or `NO_DATE`. For a folder, the latest change
     /// to a file in it, which only `Query::top` works out.
     pub modified: i64,
@@ -296,6 +298,7 @@ impl Query {
                 Hit {
                     path: index.file_path(file),
                     size: Some(found.size),
+                    length: longer(index, file),
                     modified: found.modified,
                     holds: None,
                     codec: String::new(),
@@ -304,6 +307,7 @@ impl Query {
                 Hit {
                     path: index.dir_path(found.id),
                     size: None,
+                    length: None,
                     modified: NO_DATE,
                     holds: None,
                     codec: String::new(),
@@ -365,7 +369,8 @@ impl Query {
                 };
                 let media = found.file && index.files.codec[id] != crate::index::codec::NOT_MEDIA;
                 let codec = if media { index.codec_label(id).to_string() } else { String::new() };
-                Hit { path, size, modified: found.modified, holds, codec }
+                let length = if found.file { longer(index, id) } else { None };
+                Hit { path, size, length, modified: found.modified, holds, codec }
             })
             .collect();
         Top { total, hits }
@@ -599,6 +604,10 @@ impl Query {
             None => self.words.iter().all(|word| has(word)),
         }
     }
+}
+
+fn longer(index: &Index, file: usize) -> Option<u64> {
+    Some(index.length(file)).filter(|&length| length > index.files.size[file])
 }
 
 /// What each folder holds and the latest change in it, by part and folder. A

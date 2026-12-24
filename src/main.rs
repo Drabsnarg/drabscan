@@ -470,7 +470,8 @@ fn print_hits(
             NO_DATE => String::new(),
             nanos => age(now, nanos.div_euclid(1_000_000_000)),
         };
-        writeln!(out, "{bytes:>10}  {changed:<14}  {}", printable(&hit.path))?;
+        let length = hit.length.map_or(String::new(), |l| format!("  (full length {})", size(l)));
+        writeln!(out, "{bytes:>10}  {changed:<14}  {}{length}", printable(&hit.path))?;
     }
     if found > hits.len() {
         writeln!(out, "\n{} more. Show all with --limit 0.", number((found - hits.len()) as u64))?;
@@ -500,6 +501,12 @@ fn print_gaps(
     out: &mut impl Write,
 ) -> Result<(), Failure> {
     let gaps = report::gaps(chosen, volumes, picked_one);
+    if gaps.no_room > 0 {
+        writeln!(out, "\nNot in the total: {}. {}", size(gaps.no_room), report::NO_ROOM)?;
+    }
+    for root in &gaps.full_lengths {
+        writeln!(out, "\n{}: {}", printable(root), report::FULL_LENGTHS)?;
+    }
     for root in &gaps.stopped_early {
         let root = printable(root);
         writeln!(out, "\nThe scan of {root} was stopped early. Scan it again to finish.")?;

@@ -480,6 +480,11 @@ pub fn archive(
     Archive { projects: idle, size, enough: size >= target }
 }
 
+pub const NO_ROOM: &str = "Files that are online only, compressed or partly empty take less \
+    room than their length, and a file with several names counts once.";
+pub const FULL_LENGTHS: &str = "An older drabscan made this scan and counted some files too \
+    large. Scan it again.";
+
 /// What the numbers leave out.
 pub struct Gaps {
     /// Scans that were stopped before every codec was read.
@@ -488,13 +493,24 @@ pub struct Gaps {
     pub network: Vec<(Vec<u8>, String)>,
     pub online_only: usize,
     pub unread: usize,
+    /// How much shorter the total is than all file lengths together, for files
+    /// that take less room than that and further names of a file.
+    pub no_room: u64,
+    /// Scans from a version that counted every file at its full length.
+    pub full_lengths: Vec<Vec<u8>>,
 }
 
 /// Asked about one folder, only drives inside it matter; asked about
 /// everything, so do the other network drives of this computer.
 pub fn gaps(chosen: &Selection, volumes: &Volumes, picked_one: bool) -> Gaps {
-    let mut gaps =
-        Gaps { stopped_early: Vec::new(), network: Vec::new(), online_only: 0, unread: 0 };
+    let mut gaps = Gaps {
+        stopped_early: Vec::new(),
+        network: Vec::new(),
+        online_only: 0,
+        unread: 0,
+        no_room: 0,
+        full_lengths: Vec::new(),
+    };
     for part in &chosen.parts {
         for skipped in part.index.skipped.iter().filter(|s| part.has_dir(s.dir)) {
             match skipped.reason {
@@ -506,6 +522,15 @@ pub fn gaps(chosen: &Selection, volumes: &Volumes, picked_one: bool) -> Gaps {
             }
         }
         gaps.unread += part.index.unread.iter().filter(|u| part.has_dir(u.dir)).count();
+        for (file, more) in part.index.shorter() {
+            if part.has_dir(part.index.files.dir[file]) {
+                gaps.no_room = gaps.no_room.saturating_add(more);
+            }
+        }
+        // Network drives are still counted that way.
+        if part.index.full_lengths && !part.index.network {
+            gaps.full_lengths.push(part.index.root.clone());
+        }
         if part.index.interrupted {
             gaps.stopped_early.push(part.index.root.clone());
         }

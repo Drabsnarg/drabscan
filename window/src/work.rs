@@ -114,13 +114,17 @@ fn read(store: &Store) -> Data {
         let list = part.index.unread.iter().filter(|u| part.has_dir(u.dir));
         unread.extend(list.map(|u| (u.path.clone(), u.reason.clone())));
     }
+    let gaps = report::gaps(&selection, &volumes, false);
+    for root in &gaps.full_lengths {
+        problems.push(format!("{}: {}", printable(root), report::FULL_LENGTHS));
+    }
     Data {
         map: Map::new(scans.clone()),
         codecs: report::by_codec(&selection),
         projects: report::by_project(&selection, 1),
         ages: report::by_age(&selection, now),
         drives: job::drive_list(&scans, &volumes),
-        gaps: report::gaps(&selection, &volumes, false),
+        gaps,
         unread,
         problems,
         scans: scans.clone(),
@@ -288,7 +292,9 @@ fn hit_cells(hit: &Hit, now: i64) -> Vec<String> {
     let path = printable(&hit.path);
     let name = path.rsplit(['/', '\\']).next().unwrap_or_default().to_string();
     let bytes = hit.size.or(hit.holds).map_or(String::new(), |s| s.to_string());
-    vec![name, path, bytes, crate::when::file(hit.modified), hit_details(hit, now)]
+    let details = [Some(hit_details(hit, now)), less_room(hit)];
+    let details = details.into_iter().flatten().filter(|d| !d.is_empty()).collect::<Vec<_>>();
+    vec![name, path, bytes, crate::when::file(hit.modified), details.join(", ")]
 }
 
 pub fn hit_details(hit: &Hit, now: i64) -> String {
@@ -297,6 +303,12 @@ pub fn hit_details(hit: &Hit, now: i64) -> String {
         (_, NO_DATE) => String::new(),
         (_, nanos) => age(now, nanos.div_euclid(1_000_000_000)),
     }
+}
+
+/// Why a size is smaller than the file, for a file where it is.
+pub fn less_room(hit: &Hit) -> Option<String> {
+    let length = size(hit.length?);
+    Some(format!("{length} long, but takes less room here or is counted under another name"))
 }
 
 pub struct Scan {

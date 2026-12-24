@@ -501,6 +501,14 @@ impl App {
                         None,
                     ));
                 }
+                if gaps.no_room > 0 {
+                    let title = format!("{} not in the total", size(gaps.no_room));
+                    lines.push(plain(title, report::NO_ROOM.into(), None));
+                }
+                for root in &gaps.full_lengths {
+                    let place = Some((root.clone(), true));
+                    lines.push(plain(printable(root), report::FULL_LENGTHS.into(), place));
+                }
                 for root in &gaps.stopped_early {
                     let why = "The scan stopped early. Scan it again to finish.";
                     lines.push(plain(printable(root), why.into(), Some((root.clone(), true))));

@@ -39,6 +39,19 @@ pub enum How {
     None,
 }
 
+impl How {
+    /// What a yes would run, in full, for the person who has to say it.
+    pub fn runs(&self) -> String {
+        match self {
+            How::Command(command) => command.clone(),
+            How::Msi(code) => format!("msiexec.exe /x{code}"),
+            How::Store(full) => format!("Remove-AppxPackage {full}"),
+            How::Bundle(_) => String::new(),
+            How::None => "nothing, as it registered no uninstaller".into(),
+        }
+    }
+}
+
 pub trait Apps: Send + Sync + 'static {
     /// The apps, and anything that could not be read.
     fn list(&self) -> (Vec<InstalledApp>, Vec<String>);
@@ -239,8 +252,10 @@ pub use windows::System;
 mod windows {
     use super::{Apps, How, InstalledApp, program_of};
     use std::os::windows::process::CommandExt;
+    use std::path::Path;
     use std::process::Command;
     use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
     use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
     use windows_sys::Win32::UI::Shell::{
         SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
@@ -341,7 +356,7 @@ mod windows {
     fn powershell(script: &str) -> Result<String, String> {
         let setup =
             "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8;";
-        let output = Command::new("powershell.exe")
+        let output = Command::new(system(r"WindowsPowerShell\v1.0\powershell.exe"))
             .args(["-NoProfile", "-NonInteractive", "-Command"])
             .arg(format!("{setup} {script}"))
             .creation_flags(NO_WINDOW)
@@ -359,6 +374,29 @@ mod windows {
     fn package(name: &str) -> Result<&str, String> {
         let fits = |c: char| c.is_ascii_alphanumeric() || "._-~".contains(c);
         if name.chars().all(fits) { Ok(name) } else { Err("its package name is not usable".into()) }
+    }
+
+    /// A program that comes with Windows, by its full path. By its name alone,
+    /// one in the current folder could be started in its place.
+    fn system(name: &str) -> String {
+        let mut folder = [0u16; 260];
+        // SAFETY: the length given is that of `folder`.
+        let length = unsafe { GetSystemDirectoryW(folder.as_mut_ptr(), folder.len() as u32) };
+        match folder.get(..length as usize) {
+            Some(folder) if length > 0 => format!(r"{}\{name}", String::from_utf16_lossy(folder)),
+            _ => format!(r"C:\Windows\System32\{name}"),
+        }
+    }
+
+    /// The full path of a program that is given by its name alone, if it is
+    /// one of Windows' own.
+    fn whole(program: String) -> String {
+        if program.contains(['\\', '/', ':']) {
+            return program;
+        }
+        let named = Path::new(&program).extension().is_some();
+        let own = system(&if named { program.clone() } else { format!("{program}.exe") });
+        if Path::new(&own).is_file() { own } else { program }
     }
 
     /// Starts a program as a double click would, so that one needing an
@@ -450,10 +488,10 @@ mod windows {
                 return Err("its entry changed since it was listed. Press Refresh".into());
             }
             match &app.how {
-                How::Msi(code) => run_and_wait("msiexec.exe", &format!("/x{code}")),
+                How::Msi(code) => run_and_wait(&system("msiexec.exe"), &format!("/x{code}")),
                 How::Command(command) => {
                     let (program, rest) = program_of(&expand(command))?;
-                    run_and_wait(&program, &rest)
+                    run_and_wait(&whole(program), &rest)
                 }
                 How::Store(full) => {
                     let full = package(full)?;

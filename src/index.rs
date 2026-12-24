@@ -10,7 +10,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 8] = b"DRABSCAN";
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
+/// The oldest layout that still opens. It held only full lengths.
+const OLDEST: u32 = 4;
 const HEADER: usize = 16;
 
 /// Stands in for a date the system could not give.
@@ -44,12 +46,15 @@ pub struct Dir {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Files {
     pub dir: Vec<u32>,
+    /// The room each takes on the disk. See `Index::length`.
     pub size: Vec<u64>,
     /// Nanoseconds since 1970, or `NO_DATE`.
     pub modified: Vec<i64>,
     pub codec: Vec<u16>,
     name_end: Vec<u32>,
     names: Vec<u8>,
+    /// The full length of each file that takes less room than that, by file.
+    longer: Vec<(u32, u64)>,
 }
 
 impl Files {
@@ -59,6 +64,23 @@ impl Files {
 
     pub fn is_empty(&self) -> bool {
         self.dir.is_empty()
+    }
+
+    /// Notes files that take less room than their length: sparse or compressed
+    /// ones, ones that are only online, and further names of a counted file.
+    /// Before this, `size` is the length. To be called once.
+    pub(crate) fn take_less(&mut self, mut rooms: Vec<(u32, u64)>) {
+        // Named twice, the smaller room is the right one.
+        rooms.sort_unstable();
+        rooms.dedup_by_key(|(file, _)| *file);
+        for (file, room) in rooms {
+            let size = &mut self.size[file as usize];
+            if room < *size {
+                self.longer.push((file, *size));
+                *size = room;
+            }
+        }
+        self.longer.shrink_to_fit();
     }
 }
 
@@ -104,6 +126,8 @@ pub struct Index {
     pub source: String,
     /// Saved partway through reading codecs.
     pub interrupted: bool,
+    /// Saved by a version that counted every file at its full length.
+    pub full_lengths: bool,
     /// Links that were seen and not followed.
     pub links: u64,
     pub dirs: Vec<Dir>,
@@ -135,6 +159,7 @@ impl Builder {
                 drives: vec![Vec::new()],
                 source: String::new(),
                 interrupted: false,
+                full_lengths: false,
                 links: 0,
                 // Folder 0 is the root. It is its own parent and has no name.
                 dirs: vec![Dir { parent: 0, name: Box::default() }],
@@ -182,6 +207,21 @@ impl Index {
     pub fn file_name(&self, file: usize) -> &[u8] {
         let start = if file == 0 { 0 } else { self.files.name_end[file - 1] as usize };
         &self.files.names[start..self.files.name_end[file] as usize]
+    }
+
+    /// How long the file says it is, which can be more than the room it takes.
+    pub fn length(&self, file: usize) -> u64 {
+        let longer = &self.files.longer;
+        match longer.binary_search_by_key(&(file as u32), |(file, _)| *file) {
+            Ok(at) => longer[at].1,
+            Err(_) => self.files.size[file],
+        }
+    }
+
+    /// The files that take less room than their length, and how much less.
+    pub fn shorter(&self) -> impl Iterator<Item = (usize, u64)> {
+        let longer = self.files.longer.iter();
+        longer.map(|&(file, length)| (file as usize, length - self.files.size[file as usize]))
     }
 
     pub fn total_size(&self) -> u64 {
@@ -309,7 +349,7 @@ impl Index {
                 "the saved index was made by a newer drabscan",
             ));
         }
-        if (1..VERSION).contains(&version) {
+        if (1..OLDEST).contains(&version) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "the saved index was made by an older drabscan",
@@ -318,10 +358,11 @@ impl Index {
         let mut hash = crc32fast::Hasher::new();
         hash.update(&bytes[8..12]);
         hash.update(&bytes[HEADER..]);
-        if version != VERSION || hash.finalize().to_le_bytes() != bytes[12..16] {
+        if !(OLDEST..=VERSION).contains(&version) || hash.finalize().to_le_bytes() != bytes[12..16]
+        {
             return Err(damaged());
         }
-        Index::decode(&mut Reader(&bytes[HEADER..])).ok_or_else(damaged)
+        Index::decode(&mut Reader(&bytes[HEADER..]), version).ok_or_else(damaged)
     }
 
     fn encode(&self) -> Vec<u8> {
@@ -368,10 +409,15 @@ impl Index {
             out.push(s.reason as u8);
             put(&mut out, s.source.as_bytes());
         }
+        out.extend((f.longer.len() as u64).to_le_bytes());
+        for (file, length) in &f.longer {
+            out.extend(file.to_le_bytes());
+            out.extend(length.to_le_bytes());
+        }
         out
     }
 
-    fn decode(r: &mut Reader) -> Option<Index> {
+    fn decode(r: &mut Reader, version: u32) -> Option<Index> {
         let root = r.bytes()?.to_vec();
         let typed = r.bytes()?.to_vec();
         let scanned_at = i64::from_le_bytes(r.array()?);
@@ -390,13 +436,14 @@ impl Index {
             })
             .collect::<Option<Vec<_>>>()?;
         let count = r.count(26)?;
-        let files = Files {
+        let mut files = Files {
             dir: r.column(count, u32::from_le_bytes)?,
             size: r.column(count, u64::from_le_bytes)?,
             modified: r.column(count, i64::from_le_bytes)?,
             codec: r.column(count, u16::from_le_bytes)?,
             name_end: r.column(count, u32::from_le_bytes)?,
             names: r.bytes()?.to_vec(),
+            longer: Vec::new(),
         };
         let unread = (0..r.count(20)?)
             .map(|_| {
@@ -423,6 +470,12 @@ impl Index {
             })
             .collect::<Option<Vec<_>>>()?;
 
+        if version > OLDEST {
+            files.longer = (0..r.count(12)?)
+                .map(|_| Some((u32::from_le_bytes(r.array()?), u64::from_le_bytes(r.array()?))))
+                .collect::<Option<Vec<_>>>()?;
+        }
+
         // Every number that points somewhere has to point at something real.
         let known_dir = |dir: &u32| (*dir as usize) < dirs.len();
         let sound = files.dir.iter().all(known_dir)
@@ -432,6 +485,10 @@ impl Index {
             && files.codec.iter().all(|&c| (c as usize) < codec::FIXED.len() + codecs.len())
             && files.name_end.is_sorted()
             && files.name_end.last().map_or(0, |&e| e as usize) == files.names.len()
+            && files.longer.is_sorted_by(|a, b| a.0 < b.0)
+            && files.longer.iter().all(|&(file, length)| {
+                files.size.get(file as usize).is_some_and(|&size| size < length)
+            })
             && r.0.is_empty();
         sound.then_some(Index {
             root,
@@ -441,6 +498,7 @@ impl Index {
             drives,
             source,
             interrupted,
+            full_lengths: version == OLDEST,
             links,
             dirs,
             files,
