@@ -7,6 +7,7 @@
 //! for the list itself, names them.
 
 use super::{Breakdown, Failure};
+use drabscan::duplicates::Found;
 use drabscan::index::{NO_DATE, Store};
 use drabscan::job::{self, Status};
 use drabscan::json::Json;
@@ -192,6 +193,50 @@ pub fn find(
     fields.push(("found", top.total.into()));
     fields.push(("hits", top.hits.iter().map(hit).collect()));
     print("find", fields, out)
+}
+
+/// Files on network drives that nobody named are counted and not listed.
+pub fn duplicates(
+    about: About,
+    found: &Found,
+    limit: usize,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let all = &found.groups;
+    let shown = if limit == 0 { all.len() } else { limit.min(all.len()) };
+    let copy = |copy: &drabscan::duplicates::Copy| {
+        let changed = (copy.modified != NO_DATE).then(|| copy.modified.div_euclid(1_000_000_000));
+        Json::Object(vec![
+            ("path", (&*copy.path).into()),
+            ("last_change", changed.map(moment).into()),
+            ("more_names", copy.more_names.into()),
+        ])
+    };
+    let group = |group: &drabscan::duplicates::Group| {
+        Json::Object(vec![
+            ("bytes_each", group.length.into()),
+            ("extra_bytes", group.extra().into()),
+            ("copies", group.copies.iter().map(copy).collect()),
+        ])
+    };
+    let unread = |(path, reason): &(Vec<u8>, String)| {
+        Json::Object(vec![("path", (&**path).into()), ("reason", (&**reason).into())])
+    };
+    let not_compared = Json::Object(vec![
+        ("on_network_drives", found.network.into()),
+        ("online_only", found.online_only.into()),
+        ("unread", found.unread.iter().map(unread).collect()),
+    ]);
+    let mut fields = about.fields;
+    fields.extend([
+        ("photos_only", found.photos_only.into()),
+        ("files", found.files.into()),
+        ("found", all.len().into()),
+        ("extra_bytes", found.extra().into()),
+        ("groups", all[..shown].iter().map(group).collect()),
+        ("not_compared", not_compared),
+    ]);
+    print("duplicates", fields, out)
 }
 
 pub fn unread(about: About, out: &mut impl Write) -> Result<(), Failure> {

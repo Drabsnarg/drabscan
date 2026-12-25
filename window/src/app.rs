@@ -6,6 +6,7 @@ use crate::art::Art;
 use crate::browse::search_box;
 use crate::changes::Bin;
 use crate::changesview::{Changing, Wish};
+use crate::duplicatesview::Duplicates;
 use crate::player::Player;
 use crate::ring::{self, Geometry, LEVELS};
 use crate::saved::{self, KINDS, Looks, Narrow, Saved};
@@ -33,7 +34,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 
-const ROW: f32 = 40.0;
+pub(crate) const ROW: f32 = 40.0;
 const UP: &str = "⬆ Up a level";
 /// Slices thinner than this part of a turn are drawn together.
 const SMALLEST: f64 = 0.004;
@@ -45,6 +46,7 @@ pub enum Tab {
     Project,
     Age,
     Archive,
+    Duplicates,
     LeftOut,
 }
 
@@ -82,26 +84,27 @@ pub(crate) enum Pick {
     Loose,
 }
 
-const TABS: [(Tab, &str); 6] = [
+const TABS: [(Tab, &str); 7] = [
     (Tab::Find, "Find"),
     (Tab::Codec, "Codec"),
     (Tab::Project, "Project"),
     (Tab::Age, "Age"),
     (Tab::Archive, "Free up space"),
+    (Tab::Duplicates, "Duplicates"),
     (Tab::LeftOut, "Not scanned"),
 ];
 
 /// One line of a list.
-struct Line {
-    title: String,
-    detail: String,
-    bytes: Option<u64>,
+pub(crate) struct Line {
+    pub title: String,
+    pub detail: String,
+    pub bytes: Option<u64>,
     /// Where it is, and whether that is a folder.
-    place: Option<(Vec<u8>, bool)>,
+    pub place: Option<(Vec<u8>, bool)>,
     /// How much of the whole this is, from 0 to 1.
-    share: f32,
+    pub share: f32,
     /// What a click on it lists.
-    pick: Option<Pick>,
+    pub pick: Option<Pick>,
 }
 
 /// How a click adds to what is chosen already.
@@ -216,7 +219,7 @@ pub struct App {
     pub(crate) data: Option<Data>,
     loading: bool,
     /// Counts the times the saved scans were loaded.
-    loaded: u64,
+    pub(crate) loaded: u64,
 
     tab: Tab,
     focus: usize,
@@ -239,6 +242,7 @@ pub struct App {
     free: String,
     idle: String,
     archive: Option<(String, Vec<Row>)>,
+    pub(crate) duplicates: Duplicates,
 
     cancel: Option<Arc<AtomicBool>>,
     refresh: Refresh,
@@ -251,7 +255,7 @@ pub struct App {
     pub(crate) messages: Vec<String>,
     /// Folders whose result looked like a drive had gone away.
     refused: Vec<PathBuf>,
-    saving: bool,
+    pub(crate) saving: bool,
 }
 
 impl App {
@@ -322,6 +326,7 @@ impl App {
             free: "500 GB".into(),
             idle: "6m".into(),
             archive: None,
+            duplicates: Duplicates::default(),
             cancel: None,
             refresh: Refresh::Due,
             stale: BTreeSet::new(),
@@ -355,6 +360,7 @@ impl App {
             || self.refreshing()
             || self.updates.checking
             || self.changing.busy()
+            || self.duplicates.running()
             || apps
     }
 
@@ -650,6 +656,8 @@ impl App {
                     self.messages.extend(problems);
                     self.changed(&change, done, text::now());
                 }
+                Message::Comparing(words) => self.duplicates.step(words),
+                Message::Compared(result) => self.duplicates.ended(result),
                 Message::Saved(result) => {
                     self.saving = false;
                     self.messages.push(match result {
@@ -773,6 +781,8 @@ impl App {
             Tab::Archive => self.archive.iter().flat_map(|(_, rows)| rows).map(from_row).collect(),
             // Drawn by `browse`, which only words the rows on screen.
             Tab::Find => Vec::new(),
+            // Kept by `duplicatesview`, as there can be very many.
+            Tab::Duplicates => Vec::new(),
             Tab::LeftOut => {
                 let gaps = &data.gaps;
                 let mut lines = Vec::new();
@@ -815,6 +825,9 @@ impl App {
             let data = self.data.as_ref()?;
             let found = self.found.as_ref()?;
             return Some(Export::Search(data.scans.clone(), Box::new(found.criteria.clone())));
+        }
+        if self.tab == Tab::Duplicates {
+            return Some(Export::Rows(self.duplicates.cells()));
         }
         let cells = |line: Line| {
             let path = line.place.map_or(String::new(), |(p, _)| printable(&p));
@@ -1378,6 +1391,7 @@ impl App {
                 self.browse(ui, actions);
                 return;
             }
+            Tab::Duplicates => return self.duplicates(ui, actions),
             Tab::Archive => {
                 ui.heading("Which old projects could you move off?");
                 let what = "Say how much room you need and how long a project must have sat \
@@ -1596,7 +1610,7 @@ pub(crate) fn menu(
     }
 }
 
-fn row(ui: &mut Ui, line: &Line, actions: &mut Vec<Action>) {
+pub(crate) fn row(ui: &mut Ui, line: &Line, actions: &mut Vec<Action>) {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, ROW), Sense::click());
     let bytes = line.bytes.map_or(String::new(), size);

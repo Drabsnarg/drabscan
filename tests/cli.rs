@@ -530,3 +530,86 @@ fn info_as_json_has_plain_numbers() {
     assert_eq!(file["timecode"], "10:00:00;00");
     assert!(file["problem"].is_null() && out["files"][1]["problem"].is_string());
 }
+
+/// Three photos of which two are the same, and one that only looks like it.
+fn photos() -> Setup {
+    let s = Setup::new();
+    s.write("Trips/harbor.jpg", &[7; 3000]);
+    s.write("Phone/IMG_0001.jpg", &[7; 3000]);
+    s.write("Phone/IMG_0002.jpg", &[8; 3000]);
+    s.ok(&["scan", "media"]);
+    s
+}
+
+#[test]
+fn duplicates_lists_every_copy_and_leaves_the_files_alone() {
+    let s = photos();
+    let out = s.ok(&["duplicates"]);
+    assert!(out.contains("1 file has copies"), "{out}");
+    assert!(out.contains("2 copies, 3.0 KB each"), "{out}");
+    assert!(out.contains("harbor.jpg") && out.contains("IMG_0001.jpg"), "{out}");
+    assert!(!out.contains("IMG_0002.jpg"), "{out}");
+    for (name, byte) in [("Trips/harbor", 7), ("Phone/IMG_0001", 7), ("Phone/IMG_0002", 8)] {
+        assert_eq!(fs::read(s.media().join(format!("{name}.jpg"))).unwrap(), [byte; 3000]);
+    }
+    let out = s.ok(&["duplicates", "media/Phone"]);
+    assert!(out.contains("No file is there twice"), "{out}");
+}
+
+#[test]
+fn duplicates_says_what_it_did_not_show_or_read() {
+    let s = photos();
+    for name in ["a", "b"] {
+        s.write(&format!("More/{name}.png"), &[9; 5000]);
+        s.write(&format!("Gone/{name}.png"), &[1; 6000]);
+    }
+    s.ok(&["scan", "media"]);
+    fs::remove_dir_all(s.media().join("Gone")).unwrap();
+    let out = s.ok(&["duplicates", "--limit", "1"]);
+    assert!(out.contains("2 files have copies") && out.contains("8.0 KB"), "{out}");
+    assert!(out.contains("a.png") && !out.contains("harbor.jpg"), "{out}");
+    assert!(out.contains("1 more") && out.contains("--limit 0"), "{out}");
+    assert!(out.contains("Could not compare 2 files"), "{out}");
+}
+
+#[test]
+fn duplicates_leaves_a_network_drive_alone_until_it_is_named() {
+    let s = photos();
+    // As if the folder had been on a share when it was scanned.
+    let file = index_file(&s);
+    let mut index = drabscan::index::Index::load(&file).unwrap();
+    index.network = true;
+    index.save(&file).unwrap();
+    let out = s.ok(&["duplicates"]);
+    assert!(out.contains("3 files on network drives were not read"), "{out}");
+    assert!(!out.contains("harbor.jpg"), "{out}");
+    let answer = json(&s, &["duplicates", "--json"]);
+    assert_eq!(answer["not_compared"]["on_network_drives"], 3);
+    assert_eq!(answer["groups"].as_array().unwrap().len(), 0);
+    assert!(s.ok(&["duplicates", "media"]).contains("harbor.jpg"));
+}
+
+#[test]
+fn duplicates_can_be_asked_of_photos_alone() {
+    let s = photos();
+    s.write("a.txt", b"made-up words");
+    s.write("b.txt", b"made-up words");
+    s.ok(&["scan", "media"]);
+    assert!(s.ok(&["duplicates"]).contains("a.txt"));
+    let out = s.ok(&["duplicates", "--photos"]);
+    assert!(out.contains("1 photo has copies") && !out.contains("a.txt"), "{out}");
+}
+
+#[test]
+fn duplicates_answer_in_json_too() {
+    let s = photos();
+    let answer = json(&s, &["duplicates", "--json"]);
+    assert_eq!(answer["command"], "duplicates");
+    assert_eq!((&answer["files"], &answer["found"]), (&3.into(), &1.into()));
+    assert_eq!(answer["extra_bytes"], 3000);
+    let group = &answer["groups"][0];
+    assert_eq!((&group["bytes_each"], &group["extra_bytes"]), (&3000.into(), &3000.into()));
+    let copies = group["copies"].as_array().unwrap();
+    assert_eq!(copies.len(), 2);
+    assert!(copies.iter().all(|c| c["path"].as_str().unwrap().ends_with(".jpg")), "{answer}");
+}

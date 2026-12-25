@@ -6,6 +6,7 @@ use crate::changes::{
     self, Bin, Care, Change, Checked, Did, Done, Item, Original, Step as Changing,
 };
 use crate::update::{Releases, Version};
+use drabscan::duplicates;
 use drabscan::index::{Index, NO_DATE, Store};
 use drabscan::job::{self, DriveRow, Event, Request};
 use drabscan::log::Log;
@@ -84,6 +85,10 @@ pub enum Message {
     Checked(Box<Checked>),
     Changing(String),
     Changed(Change, Vec<Done>, Vec<String>),
+    /// How far the comparing of files is.
+    Comparing(String),
+    /// `None` if it was stopped.
+    Compared(Result<Option<duplicates::Found>, String>),
 }
 
 /// Sends an answer back and asks the window to draw again.
@@ -244,6 +249,24 @@ pub fn check(data: PathBuf, change: Change, items: Vec<Item>, back: Back) {
             }
         };
         back.send(Message::Checked(Box::new(checked)));
+    });
+}
+
+/// Looks for files with the same content. Network drives are read only below
+/// the folders in `picked`.
+pub fn compare(
+    scans: Arc<Vec<Index>>,
+    picked: Vec<Vec<u8>>,
+    photos_only: bool,
+    cancel: Arc<AtomicBool>,
+    back: Back,
+) {
+    std::thread::spawn(move || {
+        let mut progress = |now: duplicates::Progress| back.send(Message::Comparing(now.words()));
+        let all = Selection::all(&scans);
+        let result = duplicates::look(&all, &picked, photos_only, Some(&cancel), &mut progress);
+        let result = result.map_err(|e| format!("The system did not say which drives it has: {e}"));
+        back.send(Message::Compared(result));
     });
 }
 
