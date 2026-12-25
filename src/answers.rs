@@ -10,11 +10,13 @@ use super::{Breakdown, Failure};
 use drabscan::index::{NO_DATE, Store};
 use drabscan::job::{self, Status};
 use drabscan::json::Json;
+use drabscan::media::details;
 use drabscan::report::{self, Row, Selection};
 use drabscan::search::{Order, Query};
 use drabscan::text;
 use drabscan::volumes::Volumes;
 use std::io::Write;
+use std::path::PathBuf;
 
 const FORMAT: u32 = 1;
 
@@ -203,4 +205,22 @@ pub fn unread(about: About, out: &mut impl Write) -> Result<(), Failure> {
     let mut fields = about.fields;
     fields.push(("folders", folders));
     print("unread", fields, out)
+}
+
+/// One entry for each file asked about. One that could not be read says why.
+pub fn info(files: &[PathBuf], out: &mut impl Write) -> Result<(), Failure> {
+    let one = |path: &PathBuf| {
+        let (found, problem) = match details::of_file(path) {
+            Ok(Some(found)) => (found.json(), None),
+            Ok(None) => (Vec::new(), Some("not a video or sound file drabscan knows".into())),
+            Err(e) => (Vec::new(), Some(e.to_string())),
+        };
+        let mut fields = vec![
+            ("path", path.as_os_str().as_encoded_bytes().into()),
+            ("problem", problem.as_deref().into()),
+        ];
+        fields.extend(found);
+        Json::Object(fields)
+    };
+    print("info", vec![("files", files.iter().map(one).collect())], out)
 }

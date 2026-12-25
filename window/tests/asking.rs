@@ -193,6 +193,31 @@ fn a_new_name_is_typed_and_confirmed() {
 }
 
 #[test]
+fn a_file_that_takes_the_name_of_another_shows_what_it_holds_itself() {
+    let mut s = Setup::new();
+    let shows = |s: &mut Setup, row: &str, words: &str| {
+        s.row(row, Modifiers::NONE);
+        let start = Instant::now();
+        while !s.says(words) {
+            assert!(start.elapsed() < Duration::from_secs(20), "{row} does not show {words}");
+            s.window.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    shows(&mut s, "a.txt", "a.txta.txt");
+    for (from, to) in [("a.txt", "z"), ("b.txt", "a")] {
+        s.row(from, Modifiers::NONE);
+        s.press(Key::F2);
+        s.window.get_by_label("New name").type_text(to);
+        s.window.run_steps(3);
+        s.click("Next");
+        s.click("Yes, rename it");
+        assert!(s.there(&format!("media/{to}.txt")) && !s.there(&format!("media/{from}")));
+    }
+    shows(&mut s, "a.txt", "b.txtb.txt");
+}
+
+#[test]
 fn a_taken_name_is_told_and_can_be_kept_beside() {
     let mut s = Setup::new();
     fs::write(s.at("other/a.txt"), "was here").unwrap();

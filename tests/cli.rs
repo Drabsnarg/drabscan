@@ -496,3 +496,37 @@ fn an_odd_file_name_cannot_break_the_json() {
     let out: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert!(out["hits"][0]["path"].as_str().unwrap().ends_with(name), "and yet the exact name");
 }
+
+#[test]
+fn info_tells_what_a_file_says_about_itself_without_a_scan() {
+    let s = Setup::new();
+    s.sample("a.mov", "camera.mov");
+    s.sample("b.mp4", "hdr.mp4");
+    s.write("notes.txt", b"made up");
+    let one = s.ok(&["info", "media/a.mov"]);
+    for part in ["ProRes 422 HQ", "64 × 64, 29.97 fps", "10-bit 4:2:2", "10:00:00;00", "stereo"] {
+        assert!(one.contains(part), "{part} is missing from:\n{one}");
+    }
+    let both = s.ok(&["info", "media/a.mov", "media/b.mp4"]);
+    assert!(both.contains("a.mov\n") && both.contains("b.mp4\n"), "{both}");
+    // What can be read is shown, and what cannot is named.
+    let mixed = s.run(&["info", "media/notes.txt", "media", "media/b.mp4"]);
+    assert_eq!(mixed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&mixed.stdout).contains("PQ (HDR)"));
+    let said = String::from_utf8_lossy(&mixed.stderr).into_owned();
+    assert!(said.contains("notes.txt: not a video") && said.contains("this is a folder"), "{said}");
+}
+
+#[test]
+fn info_as_json_has_plain_numbers() {
+    let s = Setup::new();
+    s.sample("a.mov", "camera.mov");
+    let out = json(&s, &["info", "media/a.mov", "media/gone.mov", "--json"]);
+    let file = &out["files"][0];
+    assert_eq!(file["picture"]["frames_per_second"], 29.97);
+    assert_eq!(file["picture"]["width"], 64);
+    assert_eq!(file["picture"]["hdr"], false);
+    assert_eq!(file["sounds"][0]["hertz"], 48000);
+    assert_eq!(file["timecode"], "10:00:00;00");
+    assert!(file["problem"].is_null() && out["files"][1]["problem"].is_string());
+}

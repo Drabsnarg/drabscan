@@ -1,5 +1,6 @@
 //! AVI and WAV: RIFF chunks with little-endian sizes.
 
+use super::details::{Details, Picture, Sound, usual};
 use super::{Tracks, fourcc, source::Source};
 use std::io;
 
@@ -107,4 +108,84 @@ fn avi(src: &mut Source) -> io::Result<Option<String>> {
         }
     }
     Ok(tracks.label())
+}
+
+/// More than any real file has.
+const MAX_TRACKS: usize = 256;
+
+pub fn details(src: &mut Source) -> io::Result<Option<Details>> {
+    let len = src.len();
+    if src.array::<4>(8)?.as_ref() == Some(b"WAVE") {
+        let Some(fmt) = child(src, 12, len, b"fmt ", None)? else { return Ok(None) };
+        let Some((sound, speed)) = sound(src, &fmt)? else { return Ok(None) };
+        let data = child(src, 12, len, b"data", None)?;
+        let bytes = data.map(|data| {
+            // Recordings over 4 GB keep their real length elsewhere.
+            let long = data.end - data.body == u64::from(u32::MAX);
+            (if long { len } else { data.end }) - data.body
+        });
+        let seconds = bytes.filter(|_| speed > 0).map(|bytes| bytes as f64 / f64::from(speed));
+        return Ok(Some(Details {
+            container: "WAV",
+            seconds,
+            sounds: vec![sound],
+            ..Default::default()
+        }));
+    }
+    let Some(hdrl) = child(src, 12, len, b"LIST", Some(b"hdrl"))? else { return Ok(None) };
+    let mut found = Details { container: "AVI", ..Default::default() };
+    let mut at = hdrl.body;
+    for _ in 0..MAX_TRACKS {
+        let Some(strl) = child(src, at, hdrl.end, b"LIST", Some(b"strl"))? else { break };
+        at = strl.end;
+        let Some(strh) = child(src, strl.body, strl.end, b"strh", None)? else { continue };
+        let Some(strf) = child(src, strl.body, strl.end, b"strf", None)? else { continue };
+        let Some(about) = src.array::<36>(strh.body)? else { continue };
+        let number = |at: usize| {
+            u32::from_le_bytes([about[at], about[at + 1], about[at + 2], about[at + 3]])
+        };
+        let (scale, speed, length) = (number(20), number(24), number(32));
+        let rate = (scale > 0 && speed > 0).then(|| f64::from(speed) / f64::from(scale));
+        match &about[..4] {
+            b"vids" if found.picture.is_none() => {
+                let Some(head) = src.array::<20>(strf.body)? else { continue };
+                let side = |at: usize| {
+                    // Upside down pictures have a negative height.
+                    let n = [head[at], head[at + 1], head[at + 2], head[at + 3]];
+                    i32::from_le_bytes(n).unsigned_abs()
+                };
+                let code = [head[16], head[17], head[18], head[19]];
+                found.picture = Some(Picture {
+                    codec: fourcc::video(code, &[]),
+                    size: Some((side(4), side(8))),
+                    rate: rate.map(usual),
+                    ..Default::default()
+                });
+                found.seconds = rate.map(|rate| f64::from(length) / rate);
+            }
+            b"iavs" if found.picture.is_none() => {
+                let codec = "DV".into();
+                let rate = rate.map(usual);
+                found.picture = Some(Picture { codec, rate, ..Default::default() });
+                found.seconds = rate.map(|rate| f64::from(length) / rate);
+            }
+            b"auds" => found.sounds.extend(sound(src, &strf)?.map(|(sound, _)| sound)),
+            _ => {}
+        }
+    }
+    Ok(Some(found))
+}
+
+/// The sound a `WAVEFORMATEX` describes, and its bytes per second.
+fn sound(src: &mut Source, fmt: &Chunk) -> io::Result<Option<(Sound, u32)>> {
+    Ok(src.array::<16>(fmt.body)?.map(|f| {
+        let sound = Sound {
+            codec: wave_format(u16::from_le_bytes([f[0], f[1]])),
+            channels: Some(u16::from_le_bytes([f[2], f[3]]).into()),
+            hertz: Some(u32::from_le_bytes([f[4], f[5], f[6], f[7]])),
+            bits: Some(u16::from_le_bytes([f[14], f[15]]).into()),
+            language: None,
+        };
+        (sound, u32::from_le_bytes([f[8], f[9], f[10], f[11]]))
+    }))
 }

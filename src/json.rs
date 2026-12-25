@@ -7,6 +7,8 @@ pub enum Json {
     Null,
     Bool(bool),
     Number(i128),
+    /// A number with up to three decimals, in thousandths.
+    Thousandths(i64),
     Text(String),
     List(Vec<Json>),
     /// In the order they are given.
@@ -61,6 +63,11 @@ impl Display for Json {
             Json::Null => f.write_str("null"),
             Json::Bool(yes) => write!(f, "{yes}"),
             Json::Number(number) => write!(f, "{number}"),
+            Json::Thousandths(number) => {
+                let sign = if *number < 0 { "-" } else { "" };
+                let number = number.unsigned_abs();
+                write!(f, "{sign}{}.{:03}", number / 1000, number % 1000)
+            }
             Json::Text(text) => quoted(text, f),
             Json::List(items) => {
                 f.write_char('[')?;

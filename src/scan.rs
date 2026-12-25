@@ -588,7 +588,7 @@ fn modified(details: &Metadata) -> i64 {
 
 /// Whether the contents are only online, as OneDrive and iCloud do to save space.
 #[cfg(windows)]
-fn is_in_cloud(details: &Metadata) -> bool {
+pub(crate) fn is_in_cloud(details: &Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const OFFLINE: u32 = 0x1000;
     const RECALL_ON_OPEN: u32 = 0x4_0000;
@@ -597,14 +597,14 @@ fn is_in_cloud(details: &Metadata) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn is_in_cloud(details: &Metadata) -> bool {
+pub(crate) fn is_in_cloud(details: &Metadata) -> bool {
     use std::os::macos::fs::MetadataExt;
     const SF_DATALESS: u32 = 0x4000_0000;
     details.st_flags() & SF_DATALESS != 0
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn is_in_cloud(_: &Metadata) -> bool {
+pub(crate) fn is_in_cloud(_: &Metadata) -> bool {
     false
 }
 

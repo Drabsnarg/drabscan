@@ -25,6 +25,7 @@ rfd = "0.18"
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",
@@ -43,6 +44,16 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSGeometry",
     "NSString",
     "NSURL",
+    "objc2-core-foundation",
+] }
+objc2-quick-look-thumbnailing = { version = "0.3", default-features = false, features = [
+    "std",
+    "QLThumbnailGenerationRequest",
+    "QLThumbnailGenerator",
+    "QLThumbnailRepresentation",
+    "bitflags",
+    "block2",
+    "objc2-app-kit",
     "objc2-core-foundation",
 ] }
 

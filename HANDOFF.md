@@ -1,11 +1,57 @@
 # Handoff
 
-## Where it stands: changing files, not released (2026-12-24)
+## Not released: codec details and preview (2026-12-24)
+
+Branch `claude/project-thread-jzo88f`, made from `claude/drabscan-release` after 1.2.0. The version
+number is unchanged. The player and the file changes are merged into this branch. On 2026-12-24 the owner
+chose: a fresh session rechecks this branch, and if it passes, it is merged into
+`claude/drabscan-release`. No release was asked for.
+
+The owner asked for "a video codec reader and preview". Codec names, and still pictures on Windows,
+were there already. New:
+
+- **What a file says about itself** (`src/media/details.rs`, and a `details` function beside `probe` in
+  each container's file): profile, size, frame rate, scan type, bit depth, chroma, colour and HDR,
+  duration, timecode, sound tracks. Read for the chosen file only. Scans, their speed and the saved
+  layout are unchanged. `src/media/bits.rs` reads the setup data of H.264, HEVC, AV1 and MPEG-2.
+- **`drabscan info <files>`**, also with `--json`.
+- **The preview** lists the same lines, and has a picture on more systems: Quick Look on a Mac (thumbnails
+  in the list too), and otherwise one frame from FFmpeg where the person has installed it
+  (`window/src/still.rs`). FFmpeg is not bundled: it would add far more than drabscan's own size, and
+  its licence is LGPL or GPL. `window/src/ffmpeg.rs` is the player's, unchanged.
+
+Worth a close look in the review:
+
+- That a network drive is still read only after a click: `fetch` in `window/src/art.rs`, for `Details` and
+  `Picture`. Its test covers both. FFmpeg is not even looked for when the file may not be read.
+- What FFmpeg is told: only the file protocol, a list of formats without playlists, a limit on the
+  picture size, 15 seconds, and a limit on how much of its answer is read.
+- The Quick Look block in `art.rs`. On GitHub's Apple silicon Mac it drew a video; on its Intel Mac it
+  answered with nothing, and did not hang. Why is not known. The `.pkg` is built on that Intel Mac.
+- Damaged files: 2.1 million altered samples gave no panic, and the slowest took under 1 ms. That was a
+  one-time run in release mode with overflow checks; a shorter version is in `tests/details.rs`.
+
+A fresh session reviewed e3dcbf6 and passed it with small fixes advised. Fixed since: a long box header
+past the end of its parent wrapped a number (harmless in a release build), a stuck FFmpeg was waited for
+twice, and a link to an FFmpeg on a share was followed. Two more faults came up when the branches were put
+together, and each has a test that fails without its fix. The buttons under the preview moved up when the
+details arrived, so that a click on "Play" could miss. And after a rename or move, another file that took
+the same name showed the details and picture of the first (`Art::forget_files`).
+
+Not tried: a real camera file of any make, anything by hand on Windows or a Mac, and FFmpeg on a real
+share. The samples come from FFmpeg's encoders. On 53 of them, 331 values were compared with ffprobe. All agree,
+but for two things: ffprobe gives no rate for most files of one frame, and the duration of a stream
+(`.ts`, `.m2ts`, `.vob`) is up to 0.1 seconds shorter here, as its last frame has a start and no end.
+
+Known limits: interlaced H.264 is not called that unless the container says so, as the header only says
+that it is possible. HEVC in a transport stream shows its codec and duration only. One file is read at a
+time, so a slow picture holds up the next preview.
+
+## Not released: changing files (2026-12-24)
 
 Branch `claude/project-thread-janvh4`, made from `claude/drabscan-release` with 1.2.0 in it. The version
-is still 1.2.0 and has to be raised before a release. It needs a review by a fresh session, then the
-owner's yes. The player is merged into this branch. Codec details are on a branch of their own, which
-also touches `app.rs` and `browse.rs`, so expect to merge those by hand.
+is still 1.2.0 and has to be raised before a release. Merged into `claude/drabscan-release` as pull
+request 5 (fc3420e) on 2026-12-24, after two rechecks by a fresh session and the owner's yes.
 
 The owner asked for file operations like those of Directory Opus. This is the cheap first version, in
 drabscan's own design: rename, copy, move, and the Recycle Bin or Trash, for one or several items of the
@@ -44,7 +90,7 @@ with a test). It also found that errors on closing a copy were dropped on Linux,
 sync error as a reason for the weaker sync (`on_the_drive`). Both are changed, without a test, as a
 throwaway drive does not give those errors. A second recheck of
 1f7cf6e passed. It advised one more guard of the same kind, for a drive without hard links as well
-(`replace_reserved`), which is in with a test. Before a merge the Mac runs on GitHub have to be green.
+(`replace_reserved`), which is in with a test. The Mac runs on GitHub were green.
 
 Another session found that choosing several items could leave the preview on one that was only passed
 with the arrow keys, and read it from a network drive. The preview now goes by the item that was clicked
@@ -64,11 +110,12 @@ by FFmpeg: then its change fails and says so, and the file stays. Nobody has tri
 Left for later: undo, a new-folder button, renaming many at once, two folders side by side, and drag
 and drop.
 
-## The player, merged but not released (branch `claude/drabscan-player`, 2026-12-24)
+## Not released: the player (branch `claude/drabscan-player`, merged 2026-12-24)
 
 Made from `claude/drabscan-release` at 1.2.0. The owner asked for a video player in drabscan, on a
-branch of its own. Merged into `claude/drabscan-release` with pull request 4, no version set. A fresh session reviewed 46e3fac and found six faults, the worst a freeze on a damaged film
-whose complaints filled the pipe; all are fixed, and the fixes wait for a recheck. The owner chose this way of playing, with the person's own FFmpeg, over only
+branch of its own. It was merged into `claude/drabscan-release` as pull request 4 (9dae834). No version set.
+A fresh session reviewed 46e3fac and found six faults, the worst a freeze on a damaged film
+whose complaints filled the pipe; all are fixed, and a recheck passed. The owner chose this way of playing, with the person's own FFmpeg, over only
 opening the usual player and over shipping the decoders.
 
 - **FFmpeg is the person's own**, found on the `PATH` and started as a separate program

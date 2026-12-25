@@ -9,6 +9,7 @@ use crate::player;
 use crate::saved::{DENSITIES, Density, SHAPES, Shape};
 use crate::theme::{self, CARD, CREAM, DIM, FOAM, LAMP, LINE, MURK};
 use drabscan::clock as when;
+use drabscan::media::{FileKind, kind_from_name};
 use drabscan::search::{Hit, Order};
 use drabscan::text::{number, printable, size};
 use drabscan::volumes::{Volumes, is_inside};
@@ -23,7 +24,7 @@ use std::time::Duration;
 const TEXT: &str = "txt md log csv json xml yaml yml toml ini cfg conf rs py js ts html htm css \
     ps1 psm1 bat cmd sh c h cpp hpp cs java go srt vtt edl";
 const PICTURES: &str = "jpg jpeg png tif tiff gif bmp webp heic psd dpx exr cr2 cr3 nef arw dng \
-    mov mp4 mxf m4v mkv avi mpg mpeg mts m2ts ts webm wmv flv r3d braw pdf";
+    mov mp4 mxf m4v mkv avi mpg mpeg mts m2ts ts webm wmv flv r3d braw qt 3gp vob dv m2v pdf";
 
 /// A hit as the list words it.
 struct Told<'a> {
@@ -624,10 +625,17 @@ impl App {
             let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
             ui.painter().rect_filled(rect, CornerRadius::same(8), theme::DEEP);
             // Choosing a file is asking to see it, so a network drive is read too.
-            let picture = open::system_path(&hit.path)
-                .filter(|_| read && !told.is_folder() && has(PICTURES, &told.extension))
-                .and_then(|path| self.art.picture(&Want::Picture(path, 640, clicked)));
-            match picture {
+            let path = open::system_path(&hit.path).filter(|_| read && !told.is_folder());
+            // The words first: they take a moment, and a picture can take seconds.
+            let media = kind_from_name(told.name.as_bytes()) == FileKind::NeedsProbe;
+            let details = path.clone().filter(|_| media).and_then(|path| {
+                let details = self.art.details(&Want::Details(path, clicked))?;
+                Some(details.lines())
+            });
+            let drawing = path
+                .filter(|_| has(PICTURES, &told.extension))
+                .map(|path| Want::Picture(path, clicked));
+            match drawing.as_ref().and_then(|want| self.art.picture(want)) {
                 Some(texture) => fitted(ui, &texture, rect.shrink(6.0)),
                 None => {
                     let spot = Rect::from_center_size(rect.center(), vec2(72.0, 72.0));
@@ -642,15 +650,8 @@ impl App {
             }
             facts.push(("Length", crate::work::less_room(hit).unwrap_or_default()));
             facts.push(("Modified", when::file(hit.modified)));
-            facts.push(("Codec", hit.codec.clone()));
             facts.push(("In folder", told.folder.clone()));
-            egui::Grid::new("facts").num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
-                for (name, value) in facts.iter().filter(|f| !f.1.is_empty()) {
-                    ui.label(RichText::new(*name).color(DIM).small());
-                    ui.add(egui::Label::new(RichText::new(value).small()).wrap());
-                    ui.end_row();
-                }
-            });
+            grid_of(ui, "facts", &facts);
             ui.horizontal_wrapped(|ui| {
                 let words = if told.is_folder() { "Open folder" } else { "Show in folder" };
                 if ui.button(words).clicked() {
@@ -666,6 +667,18 @@ impl App {
                     actions.push(Action::Play(hit.path.clone()));
                 }
             });
+            // Under the buttons, which would move away from a click if this came
+            // above them. Until it is read, the codec is what the scan found.
+            let details = details.unwrap_or_else(|| vec![("Codec", hit.codec.clone())]);
+            if details.iter().any(|line| !line.1.is_empty()) {
+                ui.separator();
+                grid_of(ui, "details", &details);
+            }
+            if drawing.is_some_and(|want| self.art.needs_ffmpeg(&want)) {
+                let words = "Your system cannot draw this kind of video. drabscan can, once \
+                             FFmpeg is installed and drabscan is opened again.";
+                ui.label(RichText::new(words).color(DIM).small());
+            }
             if !read && far(&told, &networks) && !told.is_folder() {
                 let words = "On a network drive. Click the file to see a preview.";
                 ui.label(RichText::new(words).color(DIM).small());
@@ -684,6 +697,17 @@ impl App {
     }
 }
 
+/// Names and values, one pair to a line. Those without a value are left out.
+fn grid_of(ui: &mut Ui, id: &str, facts: &[(&str, String)]) {
+    egui::Grid::new(id).num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
+        for (name, value) in facts.iter().filter(|f| !f.1.is_empty()) {
+            ui.label(RichText::new(*name).color(DIM).small());
+            ui.add(egui::Label::new(RichText::new(value).small()).wrap());
+            ui.end_row();
+        }
+    });
+}
+
 fn has(list: &str, extension: &str) -> bool {
     !extension.is_empty() && list.split_whitespace().any(|e| e == extension)
 }
@@ -695,7 +719,7 @@ fn thumbnail(ui: &Ui, art: &mut Art, told: &Told, rect: Rect, networks: &Network
         && !told.is_folder()
         && has(PICTURES, &told.extension)
         && let Some(path) = open::system_path(&told.hit.path)
-        && let Some(texture) = art.picture(&Want::Picture(path, 144, false))
+        && let Some(texture) = art.picture(&Want::Thumbnail(path))
     {
         fitted(ui, &texture, rect);
         return;

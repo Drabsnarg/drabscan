@@ -1,7 +1,9 @@
-//! Icons, thumbnails and the start of text files, fetched on a thread of their
+//! Icons, thumbnails, and what a chosen file holds, fetched on a thread of their
 //! own so that a slow drive never holds up the window. Files are only ever read,
 //! never run, and one stored online only is left alone.
 
+use crate::still::{No, still};
+use drabscan::media::details::{Details, of_file};
 use drabscan::volumes::Volumes;
 use eframe::egui;
 use std::collections::HashMap;
@@ -15,11 +17,15 @@ pub enum Want {
     /// The system's icon for a kind of file. Nothing on any drive is read.
     Kind { extension: String, folder: bool },
     // These read the file. On a network drive that is done only for a file the
-    // person clicked, which the last field of the other two says.
+    // person clicked, which the last field of the last three says.
     /// The icon a program or shortcut carries in itself.
     Own(PathBuf),
-    /// A small picture of what a file holds, `side` pixels wide at most.
-    Picture(PathBuf, u32, bool),
+    /// A small picture of what a file holds, for a list.
+    Thumbnail(PathBuf),
+    /// A larger one of the chosen file, for the preview.
+    Picture(PathBuf, bool),
+    /// What a video or sound file says about itself.
+    Details(PathBuf, bool),
     /// The first lines of a text file.
     Text(PathBuf, bool),
 }
@@ -33,12 +39,17 @@ pub struct Pixels {
 
 enum Got {
     Picture(Option<Pixels>),
+    /// There would be a picture if FFmpeg were installed.
+    NeedsFfmpeg,
+    Details(Option<Box<Details>>),
     Text(Option<String>),
 }
 
 enum Held {
     Waiting,
     Picture(Option<egui::TextureHandle>),
+    NeedsFfmpeg,
+    Details(Option<Box<Details>>),
     Text(Option<String>),
 }
 
@@ -58,6 +69,9 @@ const WAITING: usize = 300;
 /// How many answers are kept before starting over.
 const KEPT: usize = 800;
 const TEXT_BYTES: usize = 6000;
+/// The sides of the pictures, in pixels at most.
+const SMALL: u32 = 144;
+const LARGE: u32 = 640;
 
 impl Art {
     pub fn new(ctx: egui::Context) -> Art {
@@ -75,6 +89,8 @@ impl Art {
         while let Ok((want, got)) = self.answers.try_recv() {
             let held = match got {
                 Got::Text(text) => Held::Text(text),
+                Got::Details(details) => Held::Details(details),
+                Got::NeedsFfmpeg => Held::NeedsFfmpeg,
                 Got::Picture(pixels) => Held::Picture(pixels.map(|p| {
                     let image =
                         egui::ColorImage::from_rgba_premultiplied([p.width, p.height], &p.rgba);
@@ -83,6 +99,12 @@ impl Art {
             };
             self.held.insert(want, held);
         }
+    }
+
+    /// Lets go of all that came from files, as another file may be at a path now.
+    /// An answer that is still on its way is replaced by the one asked for next.
+    pub fn forget_files(&mut self) {
+        self.held.retain(|want, _| matches!(want, Want::Kind { .. }));
     }
 
     fn ask(&mut self, want: &Want) {
@@ -112,6 +134,19 @@ impl Art {
         self.ask(want);
         match self.held.get(want) {
             Some(Held::Picture(texture)) => texture.clone(),
+            _ => None,
+        }
+    }
+
+    /// Whether the picture that was asked for is missing for want of FFmpeg.
+    pub fn needs_ffmpeg(&self, want: &Want) -> bool {
+        matches!(self.held.get(want), Some(Held::NeedsFfmpeg))
+    }
+
+    pub fn details(&mut self, want: &Want) -> Option<&Details> {
+        self.ask(want);
+        match self.held.get(want) {
+            Some(Held::Details(details)) => details.as_deref(),
             _ => None,
         }
     }
@@ -155,9 +190,23 @@ fn fetch(want: &Want, volumes: impl Fn() -> Option<Volumes>) -> Got {
     match want {
         Want::Kind { extension, folder } => Got::Picture(system::kind(extension, *folder)),
         Want::Own(path) => Got::Picture(near(path).then(|| system::own(path)).flatten()),
-        Want::Picture(path, side, asked) => {
+        Want::Thumbnail(path) => {
+            Got::Picture(near(path).then(|| system::picture(path, SMALL)).flatten())
+        }
+        Want::Picture(path, asked) => {
+            if !*asked && !near(path) {
+                return Got::Picture(None);
+            }
+            // The system first: it is quicker, and knows more than video.
+            match system::picture(path, LARGE).map_or_else(|| still(path, LARGE), Ok) {
+                Ok(pixels) => Got::Picture(Some(pixels)),
+                Err(No::Picture) => Got::Picture(None),
+                Err(No::Ffmpeg) => Got::NeedsFfmpeg,
+            }
+        }
+        Want::Details(path, asked) => {
             let may = *asked || near(path);
-            Got::Picture(may.then(|| system::picture(path, *side)).flatten())
+            Got::Details(may.then(|| of_file(path).ok().flatten()).flatten().map(Box::new))
         }
         Want::Text(path, asked) => {
             let may = *asked || near(path);
@@ -363,17 +412,25 @@ mod system {
     }
 }
 
-/// A Mac hands out icons through AppKit. Thumbnails are not asked for yet.
+/// A Mac hands out icons through AppKit and pictures through Quick Look, which
+/// opens the file in a process of its own.
 #[cfg(target_os = "macos")]
 mod system {
     use super::Pixels;
+    use block2::RcBlock;
     use objc2::AnyThread;
-    use objc2::rc::{Retained, autoreleasepool};
+    use objc2::rc::autoreleasepool;
     use objc2_app_kit::{
         NSBitmapImageRep, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage, NSWorkspace,
     };
-    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+    use objc2_foundation::{NSError, NSPoint, NSRect, NSSize, NSString, NSURL};
+    use objc2_quick_look_thumbnailing::{
+        QLThumbnailGenerationRequest, QLThumbnailGenerationRequestRepresentationTypes,
+        QLThumbnailGenerator, QLThumbnailRepresentation,
+    };
     use std::path::Path;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
 
     /// Pixels on each side: sharp at the largest size shown on a Retina screen.
     const SIDE: usize = 96;
@@ -386,8 +443,52 @@ mod system {
         std::fs::metadata(path).is_ok_and(|m| super::dataless(m.st_flags()))
     }
 
-    pub fn picture(_: &Path, _: u32) -> Option<Pixels> {
-        None
+    pub fn picture(path: &Path, side: u32) -> Option<Pixels> {
+        if !std::fs::metadata(path).ok()?.is_file() || online_only(path) {
+            return None;
+        }
+        let path = path.to_str()?;
+        autoreleasepool(|_| {
+            let (send, answer) = channel();
+            let done =
+                RcBlock::new(move |found: *mut QLThumbnailRepresentation, _: *mut NSError| {
+                    // SAFETY: Quick Look hands over nothing, or a picture that
+                    // lives until this returns.
+                    let found = unsafe { found.as_ref() };
+                    let image = found.map(|found| unsafe { found.NSImage() });
+                    let _ = send.send(image.and_then(|image| {
+                        let size = image.size();
+                        let most = size.width.max(size.height);
+                        // Neither nothing nor "not a number" can be drawn.
+                        if most.is_nan() || most < 1.0 {
+                            return None;
+                        }
+                        let scale = f64::from(side) / most;
+                        let across = |side: f64| ((side * scale).round() as usize).max(1);
+                        drawn(&image, across(size.width), across(size.height))
+                    }));
+                });
+            // SAFETY: plain calls, with a block that may run on any thread: all
+            // it holds is one end of a channel.
+            unsafe {
+                let request =
+                    QLThumbnailGenerationRequest::initWithFileAtURL_size_scale_representationTypes(
+                        QLThumbnailGenerationRequest::alloc(),
+                        &NSURL::fileURLWithPath(&NSString::from_str(path)),
+                        NSSize::new(side.into(), side.into()),
+                        1.0,
+                        // The content itself, and never the icon of its kind.
+                        QLThumbnailGenerationRequestRepresentationTypes::Thumbnail,
+                    );
+                let generator = QLThumbnailGenerator::sharedGenerator();
+                generator.generateBestRepresentationForRequest_completionHandler(&request, &done);
+                let pixels = answer.recv_timeout(Duration::from_secs(15));
+                if pixels.is_err() {
+                    generator.cancelRequest(&request);
+                }
+                pixels.ok().flatten()
+            }
+        })
     }
 
     pub fn kind(extension: &str, folder: bool) -> Option<Pixels> {
@@ -401,7 +502,7 @@ mod system {
             // Deprecated for `iconForContentType`, which wants one more library.
             #[allow(deprecated)]
             let icon = NSWorkspace::sharedWorkspace().iconForFileType(&NSString::from_str(kind));
-            drawn(&icon)
+            drawn(&icon, SIDE, SIDE)
         })
     }
 
@@ -413,46 +514,47 @@ mod system {
         }
         let path = path.to_str()?;
         autoreleasepool(|_| {
-            drawn(&NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path)))
+            let icon = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path));
+            drawn(&icon, SIDE, SIDE)
         })
     }
 
-    /// Draws the icon into pixels of our own.
-    fn drawn(icon: &Retained<NSImage>) -> Option<Pixels> {
-        let side = SIDE as isize;
+    /// Draws an icon or a picture into pixels of our own.
+    fn drawn(image: &NSImage, width: usize, height: usize) -> Option<Pixels> {
         // SAFETY: with no planes given, the picture makes and owns its buffer,
         // which is read only while it lives and only as far as its rows go.
         unsafe {
             let bitmap = NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
                 NSBitmapImageRep::alloc(),
                 std::ptr::null_mut(),
-                side,
-                side,
+                width as isize,
+                height as isize,
                 8,
                 4,
                 true,
                 false,
                 NSDeviceRGBColorSpace,
-                side * 4,
+                width as isize * 4,
                 32,
             )?;
             let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap)?;
             NSGraphicsContext::saveGraphicsState_class();
             NSGraphicsContext::setCurrentContext(Some(&context));
-            let whole = NSSize::new(SIDE as f64, SIDE as f64);
-            icon.drawInRect(NSRect::new(NSPoint::new(0.0, 0.0), whole));
+            let whole = NSSize::new(width as f64, height as f64);
+            image.drawInRect(NSRect::new(NSPoint::new(0.0, 0.0), whole));
             NSGraphicsContext::restoreGraphicsState_class();
             let data = bitmap.bitmapData();
-            if data.is_null() || bitmap.bytesPerRow() != side * 4 {
+            if data.is_null() || bitmap.bytesPerRow() != width as isize * 4 {
                 return None;
             }
-            let rgba = std::slice::from_raw_parts(data, SIDE * SIDE * 4).to_vec();
-            Some(Pixels { width: SIDE, height: SIDE, rgba })
+            let rgba = std::slice::from_raw_parts(data, width * height * 4).to_vec();
+            Some(Pixels { width, height, rgba })
         }
     }
 }
 
-/// Elsewhere the window draws its own simple icons, and shows text only.
+/// Elsewhere the window draws its own simple icons, and has pictures of videos
+/// where FFmpeg is installed.
 #[cfg(not(any(windows, target_os = "macos")))]
 mod system {
     use super::Pixels;
@@ -491,6 +593,27 @@ mod tests {
         assert!(!system::online_only(file.path()));
     }
 
+    /// Quick Look needs a session with a screen, so its picture may stay out. It
+    /// may not hang, and what does come has the shape of the video.
+    #[test]
+    fn quick_look_draws_a_video_or_says_no() {
+        let sample = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/h264.mp4");
+        // Written past the test's own capture, so that a run says which it was.
+        use std::io::Write;
+        let mut say = std::io::stderr();
+        match system::picture(std::path::Path::new(sample), 144) {
+            Some(pixels) => {
+                let _ = writeln!(say, "Quick Look drew {} x {}", pixels.width, pixels.height);
+                assert!(pixels.width <= 144 && pixels.height <= 144);
+                drawn(Some(pixels));
+            }
+            None => {
+                let _ = writeln!(say, "Quick Look drew nothing here");
+            }
+        }
+        assert!(system::picture(std::path::Path::new("/nowhere/a.mov"), 144).is_none());
+    }
+
     #[test]
     fn the_system_hands_out_icons_for_files_folders_and_apps() {
         system::start();
@@ -522,13 +645,28 @@ mod share_tests {
         let keep = tempfile::tempdir().unwrap();
         let file = keep.path().join("a.txt");
         std::fs::write(&file, "made up").unwrap();
+        let movie = keep.path().join("a.mov");
+        let sample = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/camera.mov");
+        std::fs::copy(sample, &movie).unwrap();
         let read = |kind: Option<Kind>, asked| {
             let drive = |kind| Drive { path: keep.path().into(), kind, source: String::new() };
             let volumes = || kind.map(|kind| Volumes { drives: vec![drive(kind)] });
-            match fetch(&Want::Text(file.clone(), asked), volumes) {
+            let text = match fetch(&Want::Text(file.clone(), asked), volumes) {
                 Got::Text(text) => text.is_some(),
-                Got::Picture(_) => unreachable!(),
+                _ => unreachable!(),
+            };
+            match fetch(&Want::Details(movie.clone(), asked), volumes) {
+                Got::Details(details) => assert_eq!(details.is_some(), text),
+                _ => unreachable!(),
             }
+            // Not even FFmpeg is looked for when the file may not be read.
+            if !text {
+                let picture = fetch(&Want::Picture(movie.clone(), asked), volumes);
+                assert!(matches!(picture, Got::Picture(None)));
+                let small = fetch(&Want::Thumbnail(movie.clone()), volumes);
+                assert!(matches!(small, Got::Picture(None)));
+            }
+            text
         };
         assert!(read(Some(Kind::Local), false));
         // As when a share is mounted over a folder that was scanned before.

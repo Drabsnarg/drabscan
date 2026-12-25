@@ -6,6 +6,8 @@
 
 mod asf;
 mod audio;
+mod bits;
+pub mod details;
 mod flv;
 mod fourcc;
 mod isobmff;

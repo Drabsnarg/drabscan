@@ -246,6 +246,7 @@ impl App {
 
     pub(crate) fn changed(&mut self, change: &Change, done: Vec<Done>, now: i64) {
         self.changing.running = None;
+        self.art.forget_files();
         if let Change::Copy(into) | Change::Move(into) = change
             && done.iter().any(|d| d.result.is_ok())
         {

@@ -110,13 +110,27 @@ top of the window says how old the scans are.
   will be run. On a Mac, Finder moves each to the Trash, where you can put it
   back; Apple's own apps are not listed. History keeps what happened.
 
-The list shows as details, tiles or icons, with a preview of the chosen item. A
-preview or thumbnail reads the file, and nothing is run or changed by it. Files
+The list shows as details, tiles or icons, with a preview of the chosen item. For a video
+or sound file the preview also shows [what it says about itself](#what-a-video-says-about-itself).
+A preview or thumbnail reads the file, and nothing is run or changed by it. Files
 kept online only are left alone, and on a network drive only the file you click
 is read, never one you pass with the arrow keys. A folder can be listed with everything in it or "This folder only".
 
 Right-click a line or a slice to open its folder, copy its path or save the list
 for a spreadsheet, codecs included. Saving a list never replaces a file that is already there.
+
+### What a video says about itself
+
+Choose a video or sound file to see its codec and profile, picture size, frame rate, bit
+depth and chroma, colour and HDR, duration, first timecode, data rate and sound tracks.
+MOV, MP4, MXF, MKV, WebM, AVI, WAV, transport streams and MPEG-2 files say most of these.
+Other formats show their codec. What a file does not say is left out and not guessed, and
+sound tracks of `.mpg` and `.vob` files are not listed.
+
+The picture comes from Windows or macOS. Neither draws every professional format, and Linux
+has no common way to ask. For those, drabscan uses [FFmpeg](https://ffmpeg.org) if you have
+installed it yourself: it asks FFmpeg for one frame of the video you chose, and stops it
+after 15 seconds. FFmpeg is not part of drabscan.
 
 ### Change files
 
@@ -220,14 +234,15 @@ drabscan scan D:\Projects            scan a folder, a drive or a share
 drabscan report                      space by codec, project and age
 drabscan archive 10TB                what to archive to free 10 TB
 drabscan find "harbor interview"     find files and folders by name
+drabscan info A001.mov               codec, size, frame rate, colour and sound of a file
 drabscan unread                      folders that could not be read
 ```
 
 `drabscan help scan` shows the options of a command, here of `scan`. Put `--` before a
 `-word` to search without a word.
 
-Add `--json` to `drives`, `report`, `archive`, `find` or `unread` for an answer that other
-programs can read. Sizes are in bytes and times in universal time. Lists stop at `--limit`
+Add `--json` to `drives`, `report`, `archive`, `find`, `info` or `unread` for an answer that
+other programs can read. Sizes are in bytes and times in universal time. Lists stop at `--limit`
 and say how much they left out. Network drives you never picked are only counted there and not
 named, except in `drives`.
 

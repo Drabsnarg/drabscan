@@ -18,6 +18,7 @@ mod ring;
 mod saved;
 mod scanfx;
 mod sound;
+mod still;
 mod theme;
 pub mod trash;
 pub mod update;
