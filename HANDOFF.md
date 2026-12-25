@@ -3,8 +3,9 @@
 ## Not merged: the player (branch `claude/drabscan-player`, 2026-12-24)
 
 Made from `claude/drabscan-release` at 1.2.0. The owner asked for a video player in drabscan, on a
-branch of its own. Codec details and preview, and file operations, are on other branches. Not reviewed,
-not merged, no version set. The owner chose this way of playing, with the person's own FFmpeg, over only
+branch of its own. Codec details and preview, and file operations, are on other branches. Not merged, no
+version set. A fresh session reviewed 46e3fac and found six faults, the worst a freeze on a damaged film
+whose complaints filled the pipe; all are fixed, and the fixes wait for a recheck. The owner chose this way of playing, with the person's own FFmpeg, over only
 opening the usual player and over shipping the decoders.
 
 - **FFmpeg is the person's own**, found on the `PATH` and started as a separate program

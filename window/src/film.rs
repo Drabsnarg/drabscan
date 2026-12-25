@@ -3,10 +3,11 @@
 
 use crate::ffmpeg::Ffmpeg;
 use crate::sound::Speaker;
+use drabscan::text::printable;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Child;
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -17,6 +18,8 @@ const LARGEST: (f64, f64) = (1280.0, 720.0);
 /// Pictures waiting to be shown.
 const AHEAD: usize = 8;
 const FASTEST: f64 = 60.0;
+/// Not drawn for this long, the window was out of sight.
+const AWAY: Duration = Duration::from_secs(1);
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// What there is to play in a file.
@@ -54,12 +57,44 @@ impl Video {
     }
 }
 
+/// Ends the look into a file, from the thread of the window. It ends the program
+/// itself, since the window may be closing and take every thread with it.
+#[derive(Default)]
+pub struct Stop {
+    asked: AtomicBool,
+    child: Mutex<Option<Child>>,
+}
+
+impl Stop {
+    pub fn stop(&self) {
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        self.asked.store(true, Ordering::Relaxed);
+        if let Some(child) = child.take() {
+            put_down(child);
+        }
+    }
+
+    /// Takes in a program that was started, to end it if it comes too late.
+    fn watch(&self, child: Child) {
+        *self.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+        if self.asked.load(Ordering::Relaxed) {
+            self.stop();
+        }
+    }
+
+    /// Whether the program ended by itself. `None` if it was ended.
+    fn ended(&self) -> Option<bool> {
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        child.as_mut().map(|child| !matches!(child.try_wait(), Ok(None)))
+    }
+}
+
 const QUESTIONS: &str = "stream=codec_type,codec_name,width,height,sample_aspect_ratio,\
     avg_frame_rate,r_frame_rate,field_order,color_space,channels:stream_disposition=attached_pic:\
     stream_tags=language:stream_side_data=rotation:format=duration";
 
-/// Asks what is in a file. Gives up once `stop` is set.
-pub fn look(tools: &Ffmpeg, file: &Path, stop: &AtomicBool) -> Result<About, String> {
+/// Asks what is in a file. Gives up once `stop` says so.
+pub fn look(tools: &Ffmpeg, file: &Path, stop: &Stop) -> Result<About, String> {
     let mut command = tools.ffprobe(&["-show_entries", QUESTIONS, "-of", "flat"], file);
     let mut child = command.spawn().map_err(|e| format!("FFmpeg did not start: {e}"))?;
     let gather = |from: Option<Box<dyn Read + Send>>| {
@@ -73,18 +108,14 @@ pub fn look(tools: &Ffmpeg, file: &Path, stop: &AtomicBool) -> Result<About, Str
     };
     let said = gather(child.stdout.take().map(|o| Box::new(o) as _));
     let complaint = gather(child.stderr.take().map(|o| Box::new(o) as _));
+    stop.watch(child);
     let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if !stop.load(Ordering::Relaxed) && start.elapsed() < PATIENCE => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            _ => {
-                put_down(child);
-                return Err("the file took too long to answer".into());
-            }
-        }
+    while stop.ended() == Some(false) && start.elapsed() < PATIENCE {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if stop.ended() != Some(true) {
+        stop.stop();
+        return Err("the file took too long to answer".into());
     }
     let about = read_about(&said.join().unwrap_or_default());
     if about.video.is_none() && about.sounds.is_empty() {
@@ -101,7 +132,8 @@ fn reason(complaint: &str) -> Option<String> {
         Some((from, rest)) if from.starts_with('[') => rest,
         _ => line,
     };
-    Some(line.chars().take(200).collect())
+    // The words may come from the file.
+    Some(printable(line.as_bytes()).chars().take(200).collect())
 }
 
 fn read_about(answers: &str) -> About {
@@ -141,7 +173,10 @@ fn read_about(answers: &str) -> About {
             None => String::new(),
         };
         let language = s.get("tags.language").filter(|l| **l != "und");
-        let language = language.map_or(String::new(), |l| format!(", {l}"));
+        let language = language.map_or(String::new(), |l| {
+            let short: String = l.chars().take(12).collect();
+            format!(", {}", printable(short.as_bytes()))
+        });
         format!("Track {}{channels}{language}", at + 1)
     });
     About { video, sounds: sounds.collect(), length }
@@ -204,12 +239,27 @@ impl Reel {
         let mut command = tools.ffmpeg(&["-ss", &from], file);
         command.args(["-map", "0:V:0", "-an", "-sn", "-dn", "-vf", &video.filter()]);
         command.args(["-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]);
+        Reel::run(command, (video.width, video.height), at)
+    }
+
+    /// Takes pictures of a size from a program, the first one numbered `at`.
+    fn run(mut command: Command, size: (usize, usize), at: u64) -> Result<Reel, String> {
         let mut child = command.spawn().map_err(|e| format!("FFmpeg did not start: {e}"))?;
         let complaint = Arc::new(Mutex::new(String::new()));
         let (from, wrong) = (child.stdout.take(), child.stderr.take());
         let (send, coming) = sync_channel(AHEAD);
-        let (width, height) = (video.width, video.height);
+        let (width, height) = size;
         let mine = complaint.clone();
+        // A damaged film is complained of without end. All of it has to be taken
+        // away, or FFmpeg stops for lack of room.
+        let grumbling = std::thread::spawn(move || {
+            let mut text = Vec::new();
+            if let Some(mut wrong) = wrong {
+                let _ = wrong.by_ref().take(4096).read_to_end(&mut text);
+                let _ = std::io::copy(&mut wrong, &mut std::io::sink());
+            }
+            String::from_utf8_lossy(&text).into_owned()
+        });
         std::thread::spawn(move || {
             let Some(mut from) = from else { return };
             loop {
@@ -222,12 +272,7 @@ impl Reel {
                 }
             }
             // Only now is it known whether FFmpeg had something to say.
-            let mut text = Vec::new();
-            if let Some(wrong) = wrong {
-                let _ = wrong.take(4096).read_to_end(&mut text);
-            }
-            *mine.lock().unwrap_or_else(|e| e.into_inner()) =
-                String::from_utf8_lossy(&text).into_owned();
+            *mine.lock().unwrap_or_else(|e| e.into_inner()) = grumbling.join().unwrap_or_default();
         });
         Ok(Reel { child: Some(child), coming, next: None, at, over: false, complaint })
     }
@@ -341,6 +386,8 @@ pub struct Film {
     ended: bool,
     /// Whether single steps left the sound behind.
     stepped: bool,
+    /// When the window was last drawn.
+    drawn: Instant,
 }
 
 impl Film {
@@ -364,6 +411,7 @@ impl Film {
             playing: true,
             ended: false,
             stepped: false,
+            drawn: Instant::now(),
         };
         film.seek(0.0)?;
         Ok(film)
@@ -490,6 +538,12 @@ impl Film {
             self.wall = Wall { gone: (self.now() - self.start).max(0.0), since: None };
             (self.track, self.speaker) = (None, None);
         }
+        // A window that is out of sight is not drawn, while the sound goes on. Back
+        // in sight, the pictures it missed are passed over.
+        let away = std::mem::replace(&mut self.drawn, Instant::now()).elapsed();
+        if self.playing && self.shown.is_some() && self.reel.is_some() && away > AWAY {
+            self.seek(self.now())?;
+        }
         let mut due = None;
         if let Some(reel) = &mut self.reel {
             reel.look_ahead();
@@ -599,14 +653,14 @@ mod tests {
     fn steps(folder: &Path) -> PathBuf {
         let file = folder.join("it's 100% -a.mkv");
         let grey = "color=black:size=64x36:rate=10,format=gray,geq=lum='20+N*20'";
-        let mut make = std::process::Command::new("ffmpeg");
+        let mut make = Command::new("ffmpeg");
         make.args(["-f", "lavfi", "-i", grey, "-frames:v", "10", "-c:v", "ffv1"]).arg(&file);
         assert!(make.output().unwrap().status.success());
         file
     }
 
     fn film(tools: &Ffmpeg, file: &Path) -> Film {
-        let mut about = look(tools, file, &AtomicBool::new(false)).unwrap();
+        let mut about = look(tools, file, &Stop::default()).unwrap();
         // Tests make no noise.
         about.sounds.clear();
         Film::new(tools.clone(), file.into(), about, 0.0).unwrap()
@@ -675,6 +729,66 @@ mod tests {
         assert_eq!(read(&next(&mut film)), 0);
     }
 
+    #[test]
+    fn a_window_that_was_away_goes_on_where_the_time_is() {
+        let Some(tools) = tools() else { return };
+        let keep = tempfile::tempdir().unwrap();
+        let mut film = film(&tools, &steps(keep.path()));
+        next(&mut film);
+        film.drawn -= Duration::from_secs(5);
+        film.wall.gone = 0.6;
+        // Not the pictures from 1 to 5 on the way there.
+        let mut seen = Vec::new();
+        while film.playing() {
+            seen.extend(film.tick().unwrap().map(|p| read(&p)));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!((6..8).contains(&seen[0]), "{seen:?}");
+    }
+
+    #[test]
+    fn a_film_full_of_faults_does_not_stop_for_the_complaints() {
+        if tools().is_none() {
+            return;
+        }
+        // Says far more than a pipe holds.
+        let mut command = Command::new("ffmpeg");
+        command.args(["-nostdin", "-loglevel", "trace", "-f", "lavfi"]);
+        command.args(["-i", "color=size=16x16:rate=25", "-frames:v", "3000"]);
+        command.args(["-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]);
+        command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let mut reel = Reel::run(command, (16, 16), 0).unwrap();
+        let start = Instant::now();
+        while !reel.over {
+            assert!(start.elapsed() < Duration::from_secs(30), "stuck at {}", reel.at);
+            if reel.take().is_none() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert_eq!(reel.at, 3000);
+        assert_eq!(reel.complaint.lock().unwrap().len(), 4096);
+    }
+
+    #[test]
+    fn a_look_that_is_stopped_leaves_nothing_running() {
+        let Some(tools) = tools() else { return };
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/h264.mp4");
+        let stop = Stop::default();
+        stop.stop();
+        assert!(look(&tools, &sample, &stop).is_err());
+        assert!(stop.child.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn words_from_a_file_cannot_do_more_than_be_read() {
+        let about = read_about(
+            "streams.stream.0.codec_type=\"audio\"\n\
+             streams.stream.0.tags.language=\"\u{202e}\u{7}aaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n",
+        );
+        assert!(!about.sounds[0].contains(['\u{202e}', '\u{7}']) && about.sounds[0].len() < 60);
+        assert!(!reason("[mov @ 0x1] bad\u{1b}[31m").unwrap().contains('\u{1b}'));
+    }
+
     /// The formats that Windows itself does not play are the reason for all this.
     #[test]
     fn professional_formats_give_a_picture() {
@@ -700,7 +814,7 @@ mod tests {
         ] {
             let file = keep.path().join(name);
             std::fs::write(&file, text).unwrap();
-            assert!(look(&tools, &file, &AtomicBool::new(false)).is_err(), "{name}");
+            assert!(look(&tools, &file, &Stop::default()).is_err(), "{name}");
         }
     }
 }

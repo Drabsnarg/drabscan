@@ -2,7 +2,7 @@
 
 use crate::art;
 use crate::ffmpeg::{Ffmpeg, PAGE};
-use crate::film::{self, Film, Picture};
+use crate::film::{self, Film, Picture, Stop};
 use crate::open;
 use crate::theme::{self, CREAM, DIM, FOAM, TALLY};
 use drabscan::search::Hit;
@@ -13,7 +13,6 @@ use eframe::egui::{
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 
 /// How far the arrow keys jump, in seconds.
@@ -45,7 +44,7 @@ pub struct Player {
     name: String,
     file: PathBuf,
     stage: Stage,
-    stop: Arc<AtomicBool>,
+    stop: Arc<Stop>,
     screen: Option<egui::TextureHandle>,
     /// Where the slider was dragged to, until it is let go.
     dragged: Option<f64>,
@@ -57,7 +56,7 @@ impl Player {
     pub fn open(ctx: egui::Context, path: &[u8]) -> Player {
         let name = printable(path);
         let name = name.rsplit(['/', '\\']).next().unwrap_or(&name).to_string();
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(Stop::default());
         let file = open::system_path(path);
         let stage = match &file {
             None => Stage::Refused(Refusal::Because("its name cannot be passed on".into())),
@@ -137,7 +136,7 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.stop();
     }
 }
 
@@ -145,7 +144,7 @@ const ONLINE: &str = "it is kept online only, and playing it would download it";
 
 fn look(
     file: &Path,
-    stop: &AtomicBool,
+    stop: &Stop,
     find: impl FnOnce() -> Option<Ffmpeg>,
 ) -> Result<(Ffmpeg, film::About), Refusal> {
     let because = |why: &str| Err(Refusal::Because(why.into()));
@@ -353,7 +352,7 @@ mod tests {
     fn the_file_is_looked_at_before_anything_reads_it() {
         let keep = tempfile::tempdir().unwrap();
         let file = keep.path().join("a.mov");
-        let stop = AtomicBool::new(false);
+        let stop = Stop::default();
         let gone = look(&file, &stop, || panic!("there is no file"));
         assert!(matches!(gone, Err(Refusal::Because(_))));
         std::fs::write(&file, "made up").unwrap();
