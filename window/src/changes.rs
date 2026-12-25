@@ -612,7 +612,7 @@ fn rename_reserved(from: &Path, to: &Path) -> io::Result<()> {
         fs::rename(from, to).inspect_err(|_| drop(fs::remove_dir(to)))
     } else if fs::hard_link(from, to).is_ok() {
         // A second name never replaces anything. Then the first one goes.
-        fs::remove_file(from).inspect_err(|_| drop(fs::remove_file(to)))
+        drop_first_name(from, to, |path| fs::remove_file(path))
     } else {
         fs::OpenOptions::new().write(true).create_new(true).open(to)?;
         fs::rename(from, to).inspect_err(|_| {
@@ -623,6 +623,23 @@ fn rename_reserved(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Ends a rename of a file that has both names by now. The new one is never
+/// taken away again: after an error nobody can be sure that the old one is left.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn drop_first_name(
+    from: &Path,
+    to: &Path,
+    remove: impl Fn(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let Err(error) = remove(from) else { return Ok(()) };
+    if !exists(from) {
+        // It was removed, and only the answer went wrong.
+        return Ok(());
+    }
+    let to = to.display();
+    Err(io::Error::new(error.kind(), format!("it has both names now, also {to}: {error}")))
+}
+
 /// How often a long copy says how far it is.
 const TICK: Duration = Duration::from_millis(200);
 
@@ -630,7 +647,7 @@ struct Copying<'a> {
     cancel: &'a AtomicBool,
     copied: AtomicU64,
     /// Waits until a copied file is on the drive, and says if it is not.
-    settle: fn(&Path) -> io::Result<()>,
+    settle: fn(fs::File) -> io::Result<()>,
 }
 
 impl<'a> Copying<'a> {
@@ -802,7 +819,6 @@ fn copy_one(from: &Path, to: &Path, copying: &Copying) -> io::Result<()> {
         return Err(io::Error::other("it is kept online only, and is not downloaded"));
     }
     copy_file(from, to, &details, copying)?;
-    (copying.settle)(to)?;
     if fs::symlink_metadata(to)?.len() != details.len() {
         return Err(io::Error::other("the copy is not as long as the original"));
     }
@@ -852,43 +868,34 @@ fn sync_folder(folder: &Path) {
     }
 }
 
-/// Waits for the drive. A full share or a drive that was pulled out shows here,
-/// and nowhere else.
-#[cfg(target_os = "linux")]
-fn on_the_drive(copy: &Path) -> io::Result<()> {
-    fs::File::open(copy)?.sync_all()
-}
-
-#[cfg(target_os = "macos")]
-fn on_the_drive(copy: &Path) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
-    let copy = fs::File::open(copy)?;
-    if copy.sync_all().is_ok() {
-        return Ok(());
+/// Waits for the drive. A full share or a drive that was pulled out shows here
+/// or when the file is closed, and nowhere else.
+fn on_the_drive(copy: fs::File) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if let Err(error) = copy.sync_all() {
+        use std::os::fd::AsRawFd;
+        // Not every network drive knows the thorough way. Any other error counts.
+        let unknown = [libc::ENOTSUP, libc::ENOTTY, libc::EINVAL];
+        if !error.raw_os_error().is_some_and(|e| unknown.contains(&e)) {
+            return Err(error);
+        }
+        // SAFETY: the file is open until the call is over.
+        if unsafe { libc::fsync(copy.as_raw_fd()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
     }
-    // Not every network drive knows the thorough way.
-    // SAFETY: the file is open until the call is over.
-    match unsafe { libc::fsync(copy.as_raw_fd()) } {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
+    #[cfg(not(target_os = "macos"))]
+    copy.sync_all()?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::IntoRawFd;
+        // Dropping it would drop the error too.
+        // SAFETY: it was ours, and nothing uses it after this.
+        if unsafe { libc::close(copy.into_raw_fd()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
     }
-}
-
-/// Windows flushes only what may be written to.
-#[cfg(windows)]
-#[allow(clippy::permissions_set_readonly_false)]
-fn on_the_drive(copy: &Path) -> io::Result<()> {
-    let given = fs::symlink_metadata(copy)?.permissions();
-    if given.readonly() {
-        let mut open = given.clone();
-        open.set_readonly(false);
-        fs::set_permissions(copy, open)?;
-    }
-    let synced = fs::OpenOptions::new().write(true).open(copy).and_then(|copy| copy.sync_all());
-    if given.readonly() {
-        fs::set_permissions(copy, given)?;
-    }
-    synced
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -934,7 +941,8 @@ fn copy_file(from: &Path, to: &Path, details: &Metadata, copying: &Copying) -> i
     if let Ok(modified) = details.modified() {
         drop(copy.set_modified(modified));
     }
-    Ok(())
+    // The one that was written to, as only that hears of every error.
+    (copying.settle)(copy)
 }
 
 /// The system's own copy, which also keeps tags and other extras. It cannot be
@@ -942,11 +950,12 @@ fn copy_file(from: &Path, to: &Path, details: &Metadata, copying: &Copying) -> i
 #[cfg(target_os = "macos")]
 fn copy_file(from: &Path, to: &Path, details: &Metadata, copying: &Copying) -> io::Result<()> {
     fs::copy(from, to)?;
-    if let (Ok(modified), Ok(copy)) = (details.modified(), fs::File::open(to)) {
+    let copy = fs::File::open(to)?;
+    if let Ok(modified) = details.modified() {
         drop(copy.set_modified(modified));
     }
     copying.copied.fetch_add(details.len(), Ordering::Relaxed);
-    Ok(())
+    (copying.settle)(copy)
 }
 
 /// The system's own copy, which also keeps the date, the attributes and any
@@ -996,11 +1005,28 @@ fn copy_file(from: &Path, to: &Path, _: &Metadata, copying: &Copying) -> io::Res
         )
     };
     if copied != 0 {
-        return Ok(());
+        return settle_copy(to, copying);
     }
     let error = io::Error::last_os_error();
     copying.stopped()?;
     Err(error)
+}
+
+/// Windows flushes only what may be written to.
+#[cfg(windows)]
+#[allow(clippy::permissions_set_readonly_false)]
+fn settle_copy(copy: &Path, copying: &Copying) -> io::Result<()> {
+    let given = fs::symlink_metadata(copy)?.permissions();
+    if given.readonly() {
+        let mut open = given.clone();
+        open.set_readonly(false);
+        fs::set_permissions(copy, open)?;
+    }
+    let settled = fs::OpenOptions::new().write(true).open(copy).and_then(copying.settle);
+    if given.readonly() {
+        fs::set_permissions(copy, given)?;
+    }
+    settled
 }
 
 #[cfg(test)]
@@ -1033,12 +1059,39 @@ mod tests {
         let care = Care::with(Volumes::current().unwrap(), Vec::new());
         let checked = check(Change::Copy(into.clone()), vec![item], &care);
         let cancel = AtomicBool::new(false);
-        let full = |_: &Path| Err(io::ErrorKind::StorageFull.into());
+        let full = |_: fs::File| Err(io::ErrorKind::StorageFull.into());
         let copying = Copying { settle: full, ..Copying::new(&cancel) };
         let (ready, change) = (&checked.ready[0], &checked.change);
         let done = one(ready, change, false, &care, &NoBin, &copying, &mut |_| {});
         assert!(done.is_err(), "{done:?}");
         assert!(from.exists() && fs::read_dir(&into).unwrap().next().is_none());
+    }
+
+    /// A share can do what it was asked and lose the answer on the way.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_error_while_renaming_never_takes_both_names() {
+        let keep = tempfile::tempdir().unwrap();
+        let (from, to) = (keep.path().join("a.mov"), keep.path().join("b.mov"));
+        let named_twice = || {
+            fs::write(&from, "made up").unwrap();
+            fs::hard_link(&from, &to).unwrap();
+        };
+        named_twice();
+        let lost_answer = |path: &Path| {
+            fs::remove_file(path)?;
+            Err(io::Error::from_raw_os_error(libc::EIO))
+        };
+        let result = drop_first_name(&from, &to, lost_answer);
+        assert_eq!(fs::read_to_string(&to).unwrap(), "made up");
+        assert!(result.is_ok(), "it has its new name: {result:?}");
+        fs::remove_file(&to).unwrap();
+        // Nothing was removed, so it has two names and that is said.
+        named_twice();
+        let refused = |_: &Path| Err(io::ErrorKind::PermissionDenied.into());
+        let error = drop_first_name(&from, &to, refused).unwrap_err();
+        assert!(error.to_string().contains("both names"), "{error}");
+        assert!(from.exists() && to.exists());
     }
 
     /// The way round for drives that cannot rename without replacing.

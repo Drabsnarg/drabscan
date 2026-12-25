@@ -36,7 +36,13 @@ A fresh session reviewed 374e009 and found three faults: work saved deep in a fo
 another drive was missing from the copy, a rename in a case-sensitive folder on Windows could replace
 another file, and an original could be binned before its copy was on the drive. These, "deleted for
 good" being told as binned, the log being written only at the end, and most of the smaller points are
-fixed, each of the first five with a test. The fixes need a short recheck.
+fixed, each of the first five with a test.
+
+The recheck of a8defdb confirmed those and found one more: on a drive that cannot rename without
+replacing, an error while the old name was removed could take both names away (`drop_first_name`, now
+with a test). It also found that errors on closing a copy were dropped on Linux, and that a Mac took any
+sync error as a reason for the weaker sync (`on_the_drive`). Both are changed, without a test, as a
+throwaway drive does not give those errors. These three places need one more short recheck.
 
 Another session found that choosing several items could leave the preview on one that was only passed
 with the arrow keys, and read it from a network drive. The preview now goes by the item that was clicked
