@@ -294,3 +294,15 @@ fn a_date_that_cannot_be_read_says_so() {
         assert_eq!(query.problem(), None, "{unfinished}");
     }
 }
+
+#[test]
+fn a_type_can_be_typed_by_its_name() {
+    assert_eq!(typed("type:video"), ["promo.MP4", "take1.mov", "take1_proxy.mp4"]);
+    assert_eq!(typed("type:Documents"), ["notes.txt"]);
+    assert_eq!(typed("type:documents|video").len(), 4);
+    let problem = |text| Query::new(text).problem().map(str::to_string);
+    assert_eq!(problem("type:video"), None);
+    // An ending is not a type, so the answer says how to ask for one.
+    assert!(problem("type:mov").unwrap().contains("ext:mov"));
+    assert!(problem("type:video|mov").is_some());
+}

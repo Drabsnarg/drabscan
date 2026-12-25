@@ -37,11 +37,14 @@ const ROW: f32 = 40.0;
 const UP: &str = "⬆ Up a level";
 /// Slices thinner than this part of a turn are drawn together.
 const SMALLEST: f64 = 0.004;
+/// The most types of file listed one by one. The rest are summed in a row.
+const TYPES: usize = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Find,
     Codec,
+    Type,
     Project,
     Age,
     Archive,
@@ -77,14 +80,16 @@ const SORTS: [(Order, &str); 6] = [
 #[derive(Debug, Clone)]
 pub(crate) enum Pick {
     Codec(String),
+    Type(String),
     Age(String),
     Folder(Vec<u8>),
     Loose,
 }
 
-const TABS: [(Tab, &str); 6] = [
+const TABS: [(Tab, &str); 7] = [
     (Tab::Find, "Find"),
     (Tab::Codec, "Codec"),
+    (Tab::Type, "File type"),
     (Tab::Project, "Project"),
     (Tab::Age, "Age"),
     (Tab::Archive, "Free up space"),
@@ -699,6 +704,7 @@ impl App {
         self.query.clear();
         match pick {
             Pick::Codec(name) => self.narrow.codecs = vec![name],
+            Pick::Type(row) => self.narrow.type_rows = vec![row],
             Pick::Age(row) => self.narrow.ages = vec![row],
             Pick::Folder(path) => self.narrow.folders = vec![path],
             Pick::Loose => self.narrow.loose = true,
@@ -727,7 +733,9 @@ impl App {
 
     // ------------------------------------------------------------- lists
 
-    fn lines(&self) -> Vec<Line> {
+    /// What the list shows. Of the types of file it has the first `types`, and
+    /// the others as one line.
+    fn lines(&self, types: usize) -> Vec<Line> {
         let Some(data) = &self.data else { return Vec::new() };
         let now = text::now();
         let total = data.map.size(0).max(1) as f32;
@@ -751,6 +759,7 @@ impl App {
                 share: share(row.size),
                 pick: match (self.tab, &row.path) {
                     (Tab::Codec, _) => Some(Pick::Codec(row.name.clone())),
+                    (Tab::Type, _) => Some(Pick::Type(row.name.clone())),
                     (Tab::Age, _) => Some(Pick::Age(row.name.clone())),
                     (_, Some(path)) => Some(Pick::Folder(path.clone())),
                     (Tab::Project, None) if row.other => Some(Pick::Loose),
@@ -768,6 +777,24 @@ impl App {
         };
         match self.tab {
             Tab::Codec => data.codecs.iter().map(from_row).collect(),
+            Tab::Type => {
+                let named = data.types.iter().take_while(|r| !r.other).count();
+                let shown = named.min(types);
+                let mut lines: Vec<_> = data.types[..shown].iter().map(from_row).collect();
+                let rest = &data.types[shown..named];
+                if !rest.is_empty() {
+                    let bytes = rest.iter().fold(0u64, |sum, r| sum.saturating_add(r.size));
+                    let files = count(rest.iter().map(|r| r.files).sum(), "file");
+                    let title = format!("{} together", count(rest.len() as u64, "smaller type"));
+                    lines.push(Line {
+                        bytes: Some(bytes),
+                        share: share(bytes),
+                        ..plain(title, format!("{files}. Export this list to see each"), None)
+                    });
+                }
+                lines.extend(data.types[named..].iter().map(from_row));
+                lines
+            }
             Tab::Project => data.projects.iter().map(from_row).collect(),
             Tab::Age => data.ages.iter().map(from_row).collect(),
             Tab::Archive => self.archive.iter().flat_map(|(_, rows)| rows).map(from_row).collect(),
@@ -809,6 +836,11 @@ impl App {
         }
     }
 
+    /// The titles of the rows on screen.
+    pub fn rows(&self) -> Vec<String> {
+        self.lines(TYPES).into_iter().map(|line| line.title).collect()
+    }
+
     /// The list on screen as cells for a file.
     fn export(&self) -> Option<Export> {
         if self.tab == Tab::Find {
@@ -821,7 +853,7 @@ impl App {
             let bytes = line.bytes.map_or(String::new(), |b| b.to_string());
             vec![line.title, path, bytes, String::new(), line.detail, String::new()]
         };
-        Some(Export::Rows(self.lines().into_iter().map(cells).collect()))
+        Some(Export::Rows(self.lines(usize::MAX).into_iter().map(cells).collect()))
     }
 
     /// What the list on screen is of: the places chosen, or every scan.
@@ -1224,6 +1256,11 @@ impl App {
                 narrow.loose = false;
                 changed = true;
             }
+            narrow.type_rows.retain(|row| {
+                let kept = !ui.button(format!("{row}  ×")).clicked();
+                changed |= !kept;
+                kept
+            });
         });
         if !self.saved.is_empty() {
             ui.horizontal_wrapped(|ui| {
@@ -1404,7 +1441,7 @@ impl App {
             }
             _ => {}
         }
-        let lines = self.lines();
+        let lines = self.lines(TYPES);
         let bottom = ui.available_height() - 34.0;
         egui::ScrollArea::vertical()
             .id_salt(format!("{:?}", self.tab))

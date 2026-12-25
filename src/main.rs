@@ -16,7 +16,7 @@ use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// Shows what is using your disk space, by codec, project and age.
+/// Shows what is using your disk space, by codec, file type, project and age.
 ///
 /// Scan a folder or drive once, then ask questions about it. Answers come from
 /// the saved scan, so they are quick and do not touch the drive again.
@@ -54,7 +54,7 @@ enum Command {
         #[arg(long)]
         replace: bool,
     },
-    /// Show space by codec, project and age
+    /// Show space by codec, file type, project and age
     Report {
         /// A scanned folder, or any folder inside one [default: everything scanned]
         path: Option<PathBuf>,
@@ -90,7 +90,7 @@ enum Command {
     },
     /// Find files and folders by name
     Find {
-        /// Words in the name, or "*.mov"; "a|b" for either; filters ext: size: age: date: codec: in:, and after "--" -word to leave out
+        /// Words in the name, or "*.mov"; "a|b" for either; filters ext: type: size: age: date: codec: in:, and after "--" -word to leave out
         #[arg(required = true)]
         name: Vec<String>,
         /// Look only in this folder
@@ -125,6 +125,7 @@ enum Command {
 #[derive(Clone, Copy, PartialEq, ValueEnum)]
 enum Breakdown {
     Codec,
+    Type,
     Project,
     Age,
 }
@@ -429,6 +430,9 @@ fn print_report(
     let wanted = |b: Breakdown| by.is_none_or(|only| only == b);
     if wanted(Breakdown::Codec) {
         table("By codec", report::by_codec(chosen), total, limit, None, out)?;
+    }
+    if wanted(Breakdown::Type) {
+        table("By file type", report::by_type(chosen), total, limit, None, out)?;
     }
     if wanted(Breakdown::Project) {
         table("By project", report::by_project(chosen, depth), total, limit, Some(now), out)?;

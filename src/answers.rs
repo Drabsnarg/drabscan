@@ -140,6 +140,9 @@ pub fn report(
     if wanted(Breakdown::Codec) {
         fields.push(("by_codec", rows(&report::by_codec(chosen), limit)));
     }
+    if wanted(Breakdown::Type) {
+        fields.push(("by_type", rows(&report::by_type(chosen), limit)));
+    }
     if wanted(Breakdown::Project) {
         fields.push(("by_project", rows(&report::by_project(chosen, depth), limit)));
     }

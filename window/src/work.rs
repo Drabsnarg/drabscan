@@ -30,6 +30,7 @@ pub struct Data {
     pub scans: Arc<Vec<Index>>,
     pub map: Map,
     pub codecs: Vec<Row>,
+    pub types: Vec<Row>,
     pub projects: Vec<Row>,
     pub ages: Vec<Row>,
     pub drives: Vec<DriveRow>,
@@ -142,6 +143,7 @@ fn read(store: &Store) -> Data {
     Data {
         map: Map::new(scans.clone()),
         codecs: report::by_codec(&selection),
+        types: report::by_type(&selection),
         projects: report::by_project(&selection, 1),
         ages: report::by_age(&selection, now),
         drives: job::drive_list(&scans, &volumes),

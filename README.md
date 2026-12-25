@@ -6,8 +6,8 @@ Drabscan is a file scanner that shows drive status in a visually intuitive and
 easily navigable way, including NAS drives if selected, alongside a file index
 that can help manage those files.
 
-It shows what is using your disk space by codec, project and age, on Windows,
-macOS and Linux. It is made with video projects on a NAS or network share in mind.
+It shows what is using your disk space by codec, file type, project and age, on
+Windows, macOS and Linux. It is made with video projects on a NAS or network share in mind.
 
 It was built with [Claude Code](https://claude.com/claude-code).
 
@@ -15,6 +15,8 @@ It was built with [Claude Code](https://claude.com/claude-code).
 
 - **Which codecs fill the drive?** ProRes, DNxHR, H.264, HEVC and many more, read
   from the start of each file and not guessed from its name.
+- **What is the rest?** Space by file type: pictures, archives, programs and more, and a
+  row of its own for any ending drabscan has no name for, such as `.vmdk`.
 - **Which projects are the biggest?** A project is a top-level folder. `--depth`
   looks further down.
 - **How old is it all?** By the date each file last changed.
@@ -101,7 +103,9 @@ top of the window says how old the scans are.
   codecs, dates, drives, type, size, and matching by case, whole word or folder
   name. You can save a set of filters under a name, or type them, as shown under
   [Search](#search).
-- **Codec, Project and Age** are the three breakdowns. Click a row to list its files.
+- **Codec, File type, Project and Age** are the four breakdowns. Click a row to list its
+  files. File type goes by the ending of the name alone, for every file. It shows the 500
+  largest types and sums the rest, and exporting the list writes them all.
 - **Free up space** suggests which projects to move away to free the space you
   name. It moves nothing.
 - **Not scanned** lists what was not read, and what the total leaves out.
@@ -196,6 +200,7 @@ These work in the window and in a terminal, in any mix:
 | `-proxy` | names without the word |
 | `ext:mov,mxf` | these file types |
 | `codec:prores\|dnxhr` | either codec |
+| `type:pictures\|video` | these types: video, audio, pictures, documents, archives or programs; or `type:file`, `type:folder` |
 | `size:>1GB` | larger than that |
 | `age:>6m` | not changed for six months |
 | `date:2025-01-31` | changed on that day, or in `date:2025-01` or `date:2025` |
@@ -231,7 +236,7 @@ type `.\drabscan` in place of `drabscan`.
 ```
 drabscan drives                      list drives, how full they are and which are scanned
 drabscan scan D:\Projects            scan a folder, a drive or a share
-drabscan report                      space by codec, project and age
+drabscan report                      space by codec, file type, project and age
 drabscan archive 10TB                what to archive to free 10 TB
 drabscan find "harbor interview"     find files and folders by name
 drabscan info A001.mov               codec, size, frame rate, colour and sound of a file
@@ -371,6 +376,8 @@ Open Font License. Their licences are in `window/assets/fonts`.
   puts that right. A single folder's size leaves out files counted under a name elsewhere.
 - Copies that share their contents on the disk, as a Mac makes them, count in full
   for each. So do Windows' own files where Windows keeps them compressed.
+- A file type goes by the name, so a TypeScript file, which ends in `.ts` as a video stream
+  does, counts as Video. Codec looks inside the file.
 - Rare codecs show up as `Unlisted codec "xxxx"` or "codec not recognized". They
   still count in every total.
 - A file whose content changes while its size and date stay the same keeps its

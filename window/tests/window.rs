@@ -292,6 +292,7 @@ fn picture() {
     println!("opened in {:?}", start.elapsed());
     match &*tab {
         "codec" => window.state_mut().show(Tab::Codec),
+        "type" => window.state_mut().show(Tab::Type),
         "files" => {
             window.state_mut().set_view(View::Files);
             window.state_mut().show(Tab::Find);

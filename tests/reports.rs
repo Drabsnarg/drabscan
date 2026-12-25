@@ -2,7 +2,7 @@
 
 use drabscan::index::{Builder, Index, NewFile, SkipReason, Skipped};
 use drabscan::report::{self, Selection};
-use drabscan::search::Query;
+use drabscan::search::{Filter, Query};
 
 const DAY: i64 = 86_400;
 const NOW: i64 = 1_790_000_000;
@@ -105,6 +105,64 @@ fn age_groups_by_last_change() {
             ("Other: no usable date", 64)
         ]
     );
+}
+
+/// Names that try the rules for endings.
+fn mixed() -> Index {
+    index(&[
+        ("Harbor/a.mov", 500, 800),
+        ("Harbor/a.JPG", 40, 800),
+        ("Harbor/b.cr2", 60, 800),
+        ("Market/set.v2.zip", 300, 10),
+        ("Market/disk.vmdk", 200, 10),
+        ("Market/old.VMDK", 10, 10),
+        ("Market/budget.xlsx", 7, 10),
+        // None of these has an ending that says a type.
+        ("README", 1, 10),
+        (".jpg", 2, 10),
+        ("ends in a dot.", 4, 10),
+        ("Mr. Smith on tape", 8, 10),
+    ])
+}
+
+#[test]
+fn types_split_up_what_is_not_media() {
+    let i = mixed();
+    let all = report::by_type(&Selection::whole(&i));
+    assert_eq!(
+        rows(&all),
+        [
+            ("Video", 500),
+            ("Archives", 300),
+            (".vmdk files", 210),
+            ("Pictures", 100),
+            ("Documents", 7),
+            ("Other: no file type", 15),
+        ]
+    );
+    assert_eq!(all.iter().filter(|r| r.other).count(), 1);
+}
+
+#[test]
+fn types_add_up_to_the_total_across_scans() {
+    let scans = [mixed(), index_of("/more", NOW, &[("c.zip", 5, 1), ("d.odd", 6, 1)])];
+    let all = Selection::all(&scans);
+    let types = report::by_type(&all);
+    let sum = types.iter().fold((0, 0), |(s, f), r| (s + r.size, f + r.files));
+    assert_eq!(sum, all.total());
+    assert!(rows(&types).contains(&("Archives", 305)), "{types:?}");
+}
+
+#[test]
+fn searching_for_a_type_finds_exactly_the_files_of_its_row() {
+    let scans = [mixed(), index_of("/more", NOW, &[("c.zip", 5, 1), ("d.odd", 6, 1)])];
+    let all = Selection::all(&scans);
+    for row in report::by_type(&all) {
+        let filter = Filter { types: vec![row.name.clone()], ..Filter::default() };
+        let hits = Query::filtered("", filter, NOW).run(&all);
+        let size: u64 = hits.iter().map(|h| h.size.expect("files only")).sum();
+        assert_eq!((hits.len() as u64, size), (row.files, row.size), "{}", row.name);
+    }
 }
 
 #[test]
