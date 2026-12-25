@@ -1,4 +1,4 @@
-//! Photos that are there more than once.
+//! Files that are there more than once.
 
 use drabscan::duplicates::{Found, Options, Progress, find};
 use drabscan::index::Index;
@@ -74,7 +74,7 @@ fn look(index: &Index, volumes: Volumes, picked: &[Vec<u8>]) -> Found {
 }
 
 #[test]
-fn photos_with_the_same_content_are_listed_together_oldest_first() {
+fn files_with_the_same_content_are_listed_together_oldest_first() {
     let s = Setup::new();
     s.file("Phone/harbor copy.JPG", b"harbor at dawn", 9);
     s.file("Trips/harbor.jpg", b"harbor at dawn", 2);
@@ -85,7 +85,7 @@ fn photos_with_the_same_content_are_listed_together_oldest_first() {
     let names = ["Trips/harbor.jpg", "Old/IMG_0001.jpeg", "Phone/harbor copy.JPG"];
     assert_eq!(s.names(&found), [names]);
     assert_eq!((found.groups[0].length, found.groups[0].extra()), (14, 28));
-    assert_eq!(found.photos, 4);
+    assert_eq!(found.files, 4);
     assert!(found.unread.is_empty());
 }
 
@@ -117,18 +117,37 @@ fn the_most_extra_space_comes_first() {
 }
 
 #[test]
-fn only_photos_with_something_in_them_count() {
+fn every_kind_of_file_counts_or_only_photos() {
     let s = Setup::new();
     for name in ["a", "b"] {
         s.file(&format!("{name}.txt"), b"the same words", 1);
         s.file(&format!("{name}.mov"), b"the same film", 1);
-        s.file(&format!("{name}.jpg"), b"", 1);
+        s.file(name, b"no ending", 1);
+        s.file(&format!("{name}.jpg"), b"the same picture", 1);
+        s.file(&format!("empty {name}.jpg"), b"", 1);
         // What a Mac keeps beside a photo on other systems' drives.
-        s.file(&format!("._{name}.jpg"), b"the same notes", 1);
+        s.file(&format!("._{name}.jpg"), b"some notes", 1);
+    }
+    let index = s.scan();
+    let found = look(&index, s.local(), &[]);
+    assert_eq!((found.groups.len(), found.files), (5, 10), "{:?}", s.names(&found));
+    let options = Options { photos_only: true, ..Options::new(s.local()) };
+    let found = find(&Selection::whole(&index), options).unwrap();
+    assert_eq!((s.names(&found), found.files), (vec![vec!["a.jpg".into(), "b.jpg".into()]], 2));
+}
+
+/// Several are read at once, and each answer has to end up with its own file.
+#[test]
+fn many_files_are_each_put_with_their_own_copies() {
+    let s = Setup::new();
+    for n in 0..300u32 {
+        s.file(&format!("one/{n:03}.dat"), &(n % 100).to_le_bytes(), n.into());
     }
     let found = look(&s.scan(), s.local(), &[]);
-    assert!(found.groups.is_empty(), "{:?}", s.names(&found));
-    assert_eq!(found.photos, 0);
+    let mut names = s.names(&found);
+    names.sort();
+    let expected = (0..100).map(|n| [n, n + 100, n + 200].map(|n| format!("one/{n:03}.dat")));
+    assert_eq!(names, expected.map(Vec::from).collect::<Vec<_>>());
 }
 
 /// Deleting one of them would free nothing.

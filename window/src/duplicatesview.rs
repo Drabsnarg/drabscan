@@ -1,4 +1,4 @@
-//! The list of photos that are there more than once. It only shows them: the
+//! The list of files that are there more than once. It only shows them: the
 //! right-click menu here is the one that changes nothing.
 
 use crate::app::{Action, App, Line, ROW, row};
@@ -6,14 +6,18 @@ use crate::theme::{DIM, FOAM, LAMP};
 use crate::work;
 use drabscan::duplicates::Found;
 use drabscan::index::NO_DATE;
-use drabscan::text::{age, count, now, printable, size};
+use drabscan::text::{age, now, number, printable, size};
 use eframe::egui::{self, RichText, Ui};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// The most sets of copies put on screen. Saving the list writes all of them.
+const SHOWN: usize = 5_000;
+
 #[derive(Default)]
 pub(crate) struct Duplicates {
+    photos_only: bool,
     running: Option<Running>,
     /// Scans of network drives that may be read, by their root. None at first.
     picked: BTreeSet<Vec<u8>>,
@@ -30,7 +34,7 @@ struct Running {
 
 struct Answer {
     found: Found,
-    /// Made once, as there can be very many.
+    /// Made once, as there can be many.
     lines: Vec<Line>,
     loaded: u64,
 }
@@ -95,7 +99,7 @@ fn lines(found: &Found) -> Vec<Line> {
     let now = now();
     let most = found.groups.first().map_or(1, |group| group.extra()).max(1) as f32;
     let mut lines = Vec::new();
-    for group in &found.groups {
+    for group in found.groups.iter().take(SHOWN) {
         let copies = group.copies.len();
         lines.push(Line {
             title: format!("{copies} copies of {}", name(&group.copies[0].path)),
@@ -141,14 +145,16 @@ impl App {
             words: "Starting…".into(),
             loaded: self.loaded,
         });
-        work::compare(scans, picked, cancel, self.back.clone());
+        let photos_only = self.duplicates.photos_only;
+        work::compare(scans, picked, photos_only, cancel, self.back.clone());
     }
 
     pub(crate) fn duplicates(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        ui.heading("Which photos are there twice?");
-        let what = "drabscan compares the photos it has scanned and lists those with exactly \
+        ui.heading("Which files are there twice?");
+        let what = "drabscan compares the files it has scanned and lists those with exactly \
                     the same content, whatever their names. It is only a list: nothing is moved, \
-                    renamed or deleted.";
+                    renamed or deleted. Programs keep copies on purpose, so a copy in one of \
+                    their folders is best left alone.";
         ui.add(egui::Label::new(RichText::new(what).color(DIM)).wrap());
         let running = self.duplicates.running();
         let Some(data) = &self.data else { return };
@@ -157,6 +163,11 @@ impl App {
             scan.network || root.is_some_and(|root| data.volumes.is_network(&root))
         });
         ui.add_enabled_ui(!running, |ui| {
+            ui.horizontal(|ui| {
+                let only = &mut self.duplicates.photos_only;
+                ui.selectable_value(only, false, "All files");
+                ui.selectable_value(only, true, "Photos only");
+            });
             for scan in on_network {
                 let mut on = self.duplicates.picked.contains(&scan.root);
                 let words = format!("Also read {}, a network drive", printable(&scan.root));
@@ -171,7 +182,7 @@ impl App {
         });
         let scanned = !data.scans.is_empty();
         ui.horizontal(|ui| {
-            let button = egui::Button::new("Find duplicate photos");
+            let button = egui::Button::new("Find duplicates");
             if ui.add_enabled(scanned && !running, button).clicked() {
                 self.find_duplicates();
             }
@@ -191,6 +202,10 @@ impl App {
         let Some(Answer { found, lines, loaded }) = &self.duplicates.answer else { return };
         let label = |ui: &mut Ui, words: RichText| ui.add(egui::Label::new(words).wrap());
         label(ui, RichText::new(found.words()).color(FOAM));
+        if found.groups.len() > SHOWN {
+            let words = format!("The first {} are shown.", number(SHOWN as u64));
+            label(ui, RichText::new(words).color(DIM));
+        }
         if *loaded != self.loaded {
             let words = "Drives were scanned again since. Look again to bring this up to date.";
             label(ui, RichText::new(words).color(LAMP));
@@ -203,9 +218,9 @@ impl App {
             label(ui, RichText::new(format!("{}.", found.online_words())).color(DIM));
         }
         if let Some((path, why)) = found.unread.first() {
-            let photos = count(found.unread.len() as u64, "photo");
+            let files = found.count(found.unread.len());
             let first = printable(path);
-            let words = format!("Could not compare {photos}. The first is {first}: {why}.");
+            let words = format!("Could not compare {files}. The first is {first}: {why}.");
             label(ui, RichText::new(words).color(DIM));
         }
         let bottom = (ui.available_height() - 34.0).max(ROW);
@@ -222,5 +237,26 @@ impl App {
         if ui.add_enabled(exportable, egui::Button::new("Export list…")).clicked() {
             actions.push(Action::Export);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use drabscan::duplicates::{Copy, Group};
+
+    #[test]
+    fn a_very_long_list_is_cut_on_screen_and_saved_whole() {
+        let copy = |name: String| Copy { path: name.into(), modified: NO_DATE, more_names: 0 };
+        let group = |n: usize| Group {
+            length: 1,
+            copies: ["a", "b"].map(|side| copy(format!("/made-up/{side}/{n}"))).into(),
+        };
+        let groups: Vec<_> = (0..SHOWN + 10).map(group).collect();
+        let found = Found { files: groups.len() * 2, groups, ..Found::default() };
+        assert_eq!(lines(&found).len(), SHOWN * 3);
+        let answer = Some(Answer { lines: Vec::new(), found, loaded: 0 });
+        let view = Duplicates { answer, ..Duplicates::default() };
+        assert_eq!(view.cells().len(), (SHOWN + 10) * 2);
     }
 }

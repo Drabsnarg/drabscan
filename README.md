@@ -21,11 +21,11 @@ It was built with [Claude Code](https://claude.com/claude-code).
 - **What can I archive to free 10 TB?** The projects nobody has changed for the
   longest time, until they add up.
 - **Where is that file?** Search by name, type, size, date or codec.
-- **Which photos are there twice?** Those with exactly the same content, whatever their names.
+- **Which files are there twice?** Those with exactly the same content, whatever their names.
 - **How full is each drive?** Free space, for the drives of this computer.
 
-Answers come from a saved scan, so they do not touch the drive again. The search for duplicate
-photos is the exception: it has to read the photos that share their length with another.
+Answers come from a saved scan, so they do not touch the drive again. The search for duplicates
+is the exception: it has to read the files that share their length with another.
 
 ## Get it
 
@@ -106,8 +106,7 @@ top of the window says how old the scans are.
 - **Codec, Project and Age** are the three breakdowns. Click a row to list its files.
 - **Free up space** suggests which projects to move away to free the space you
   name. It moves nothing.
-- **Duplicate photos** lists photos that are there more than once. See
-  [below](#find-duplicate-photos).
+- **Duplicates** lists files that are there more than once. See [below](#find-duplicates).
 - **Not scanned** lists what was not read, and what the total leaves out.
 - **Apps** lists installed apps on Windows and a Mac. Tick several and confirm,
   and on Windows each one's own uninstaller runs in turn, after you have seen what
@@ -170,23 +169,26 @@ Files kept online only are not copied or deleted. On a Mac, a copy stops only be
 After a change on this computer's drives, drabscan scans that folder again by itself. For a network
 drive, use its Refresh button; until then the list shows what has gone in a dim colour.
 
-### Find duplicate photos
+### Find duplicates
 
-"Duplicate photos" compares the photos in your scans and lists each set of copies, the one with
-the most extra space first. It is only a list: nothing in it moves, renames or deletes a photo.
+"Duplicates" compares the files in your scans and lists each set of copies, the one with the most
+extra space first. "Photos only" looks at pictures and camera raw files and leaves out the rest. It
+is only a list: nothing in it moves, renames or deletes a file.
 
 - **Copies are exactly the same**, byte for byte, whatever their names and dates. A photo that was
-  resized, edited or saved again is another photo here, even if it looks the same.
-- Common picture files count (JPEG, PNG, HEIC, TIFF, WebP and others) and so do the raw files of
-  most cameras.
-- **A network drive is read only if you tick it** there, each time you open drabscan. Photos kept
+  resized, or a film that was converted, is another file here, even if it looks the same.
+- **It reads files.** Only those that share their length with another are read, and most of them no
+  further than their start. True copies are read whole, so large ones take a while. You can stop it.
+- **A network drive is read only if you tick it** there, each time you open drabscan. Files kept
   online only are not downloaded, and it says how many it left out.
-- Two names of one file (hard links) are not two copies, as deleting one would free nothing.
-- It goes by the last scan, so scan again first if you have added photos since. A photo that
+- Two names of one file (hard links) are not two copies, as deleting one would free nothing. Empty
+  files are left out.
+- It goes by the last scan, so scan again first if you have added files since. A file that
   changed or went since then is named and left out.
 
-A list of a whole drive also has the pictures that programs keep. Scan only your photo folders
-to leave those out, or name one in a terminal: `drabscan duplicates D:\Photos`.
+Programs, and Windows itself, keep copies on purpose, so a copy in one of their folders is best left
+alone. To see only your own files, scan only your own folders, or name one in a terminal:
+`drabscan duplicates D:\Projects`, with `--photos` for photos only.
 
 ### Play a film
 
@@ -256,7 +258,7 @@ drabscan scan D:\Projects            scan a folder, a drive or a share
 drabscan report                      space by codec, project and age
 drabscan archive 10TB                what to archive to free 10 TB
 drabscan find "harbor interview"     find files and folders by name
-drabscan duplicates                  photos that are there more than once
+drabscan duplicates                  files that are there more than once
 drabscan info A001.mov               codec, size, frame rate, colour and sound of a file
 drabscan unread                      folders that could not be read
 ```

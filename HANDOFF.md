@@ -1,42 +1,48 @@
 # Handoff
 
-## Not released: the list of duplicate photos (2026-12-25)
+## Not released: the list of duplicates (2026-12-25)
 
 Branch `claude/project-thread-1rb4n3`, made from `claude/drabscan-release` at fe150b6. The version
 number is unchanged. No pull request yet. Next: a review by a fresh session, then the owner's yes.
 
-The owner asked for photo cleanup and OK'd step one only: a view that **lists** exact duplicates.
-It moves, renames and deletes nothing. Not approved to start: moving extras with a preview and undo,
-look-alikes, junk and screenshots. All code is new, and the owner's own script was not used.
+The owner asked for photo cleanup and OK'd step one only, a view that **lists** exact duplicates, and
+then asked for "duplicates of everything". It moves, renames and deletes nothing. Not approved to
+start: moving extras with a preview and undo, look-alikes, junk and screenshots. All code is new, and
+the owner's own script was not used.
 
-- **`src/duplicates.rs`** takes the photos of the saved scans by their ending, keeps those that share
-  their length with another, reads the first 64 KB of each, and then the whole of those that are still
-  alike. Equal means equal length and SHA-256 (the `sha2` library, new, MIT or Apache-2.0).
-- **`drabscan duplicates [path]`**, also with `--json`.
-- **"Duplicate photos"** in the window (`window/src/duplicatesview.rs`), with Stop and an export.
+- **`src/duplicates.rs`** takes the files of the saved scans, keeps those that share their length with
+  another, reads the first 64 KB of each, several at once, and then the whole of those that are still
+  alike, one at a time. Equal means equal length and SHA-256 (the `sha2` library, new, MIT or
+  Apache-2.0).
+- **`drabscan duplicates [path]`**, with `--photos` for photos only, also with `--json`.
+- **"Duplicates"** in the window (`window/src/duplicatesview.rs`), with "Photos only", Stop and an
+  export. The screen shows the first 5,000 sets, and the export has all.
 
 Worth a close look in the review:
 
-- `may_read`: a photo on a network drive is read only below a folder that was picked on that same drive.
-  In a terminal, naming it picks it. In the window it takes a tick and then the button. It is asked
-  again before each read, with the drives as they are then. `scripts/check-network-linux.sh` checks it
-  with real sshfs shares.
-- `Reader::read`: that files are opened only for reading, that a link is not followed, and that a photo
+- `may_read`: a file on a network drive is read only below a folder that was picked on that same drive.
+  In a terminal, naming it picks it. In the window it takes a tick and then the button. The drives are
+  asked about again before each file. The answer for a folder is kept while files of that folder follow
+  each other and no drive changes. `scripts/check-network-linux.sh` checks it with real sshfs shares.
+- `Reader::read`: that files are opened only for reading, that a link is not followed, and that a file
   kept online only is not opened.
 - `id` on Windows, the only new unsafe code. It tells hard links apart from copies.
 
+On one Linux machine, 100,000 made-up small files took 0.3 s, and two equal files of 4 GB 5.5 s, all
+of it still in memory. No real disk or share has been timed.
+
 Known limits:
 
-- One share scanned under two addresses can show each photo as a copy of itself, as the two files cannot
+- One share scanned under two addresses can show each file as a copy of itself, as the two cannot
   always be told to be one. This only makes the list wrong now, but **a later step that moves extras has
   to rule it out first**.
-- Photos are read one at a time, which suits spinning disks and shares. An SSD could go faster.
-- Pictures that programs keep are in the list when a whole drive was scanned.
+- A scan of a whole drive lists the copies that the system and programs keep on purpose. The window and
+  the README say to leave those alone. **A later step that moves extras must not offer them.**
 - A Mac's copies that share their contents on the disk are listed, though deleting one frees little.
 
-Not tried: a real photo library, a real network share on Windows or a Mac, a real online-only photo, and
-anything by hand. The Windows and Mac parts were only linted from Linux, apart from what GitHub's
-machines test.
+Not tried: a real drive or photo library, a real network share on Windows or a Mac, a real online-only
+file, and anything by hand. The engine's Windows and Mac parts were linted from Linux. GitHub's machines
+run the tests.
 
 ## Not released: codec details and preview (2026-12-24)
 

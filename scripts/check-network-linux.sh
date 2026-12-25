@@ -73,16 +73,16 @@ check "and does not name the share that was not picked" 'grep -q "\"format\"" "$
 as_user "$program" drives >"$work/after.txt"
 check "the drive list shows one scanned and one not" 'grep -q "mnt/one .*scanned just now" "$work/after.txt" && grep -q "mnt/two .*not scanned" "$work/after.txt"'
 
-# Two equal photos on the scanned share, written through it so that it knows them.
-printf 'made-up photo' | tee "$mnt/one/a.jpg" >"$mnt/one/b.jpg"
+# Two equal files on the scanned share, written through it so that it knows them.
+printf 'made-up text' | tee "$mnt/one/a.jpg" >"$mnt/one/b.jpg"
 as_user "$program" scan "$mnt/one" >/dev/null
 traced copies duplicates >"$work/copies.txt"
-check "looking for duplicate photos touches no share" '! grep -Eq "\"$mnt/(one|two)" "$work/data/copies"'
-check "it says how many it left out" 'grep -q "^2 photos on network drives were not read" "$work/copies.txt"'
+check "looking for duplicates touches no share" '! grep -Eq "\"$mnt/(one|two)" "$work/data/copies"'
+check "it says how many it left out" 'grep -q "^4 files on network drives were not read" "$work/copies.txt"'
 traced around duplicates "$work/disk" >/dev/null
 check "naming the folder around a share does not pick it" '! grep -Eq "openat.*\"$mnt/(one|two)" "$work/data/around"'
 traced named duplicates "$mnt/one" >"$work/named.txt"
-check "a named share has its photos compared" 'grep -q "2 copies" "$work/named.txt" && ! grep -q "\"$mnt/two" "$work/data/named"'
+check "a named share has its files compared" 'grep -q "2 copies" "$work/named.txt" && ! grep -q "\"$mnt/two" "$work/data/named"'
 check "each is opened to be read and never to be written" 'grep -q "openat.*a.jpg\".*O_RDONLY" "$work/data/named" && ! grep -Eq "O_WRONLY|O_RDWR|O_CREAT|rename|unlink" "$work/data/named"'
 rm "$mnt"/one/{a,b}.jpg
 as_user "$program" scan "$mnt/one" >/dev/null

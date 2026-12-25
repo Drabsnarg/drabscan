@@ -195,7 +195,7 @@ pub fn find(
     print("find", fields, out)
 }
 
-/// Photos on network drives that nobody named are counted and not listed.
+/// Files on network drives that nobody named are counted and not listed.
 pub fn duplicates(
     about: About,
     found: &Found,
@@ -229,7 +229,8 @@ pub fn duplicates(
     ]);
     let mut fields = about.fields;
     fields.extend([
-        ("photos", found.photos.into()),
+        ("photos_only", found.photos_only.into()),
+        ("files", found.files.into()),
         ("found", all.len().into()),
         ("extra_bytes", found.extra().into()),
         ("groups", all[..shown].iter().map(group).collect()),

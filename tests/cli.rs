@@ -545,7 +545,7 @@ fn photos() -> Setup {
 fn duplicates_lists_every_copy_and_leaves_the_files_alone() {
     let s = photos();
     let out = s.ok(&["duplicates"]);
-    assert!(out.contains("1 photo has copies"), "{out}");
+    assert!(out.contains("1 file has copies"), "{out}");
     assert!(out.contains("2 copies, 3.0 KB each"), "{out}");
     assert!(out.contains("harbor.jpg") && out.contains("IMG_0001.jpg"), "{out}");
     assert!(!out.contains("IMG_0002.jpg"), "{out}");
@@ -553,7 +553,7 @@ fn duplicates_lists_every_copy_and_leaves_the_files_alone() {
         assert_eq!(fs::read(s.media().join(format!("{name}.jpg"))).unwrap(), [byte; 3000]);
     }
     let out = s.ok(&["duplicates", "media/Phone"]);
-    assert!(out.contains("No photo is there twice"), "{out}");
+    assert!(out.contains("No file is there twice"), "{out}");
 }
 
 #[test]
@@ -566,10 +566,10 @@ fn duplicates_says_what_it_did_not_show_or_read() {
     s.ok(&["scan", "media"]);
     fs::remove_dir_all(s.media().join("Gone")).unwrap();
     let out = s.ok(&["duplicates", "--limit", "1"]);
-    assert!(out.contains("2 photos have copies") && out.contains("8.0 KB"), "{out}");
+    assert!(out.contains("2 files have copies") && out.contains("8.0 KB"), "{out}");
     assert!(out.contains("a.png") && !out.contains("harbor.jpg"), "{out}");
     assert!(out.contains("1 more") && out.contains("--limit 0"), "{out}");
-    assert!(out.contains("Could not compare 2 photos"), "{out}");
+    assert!(out.contains("Could not compare 2 files"), "{out}");
 }
 
 #[test]
@@ -581,7 +581,7 @@ fn duplicates_leaves_a_network_drive_alone_until_it_is_named() {
     index.network = true;
     index.save(&file).unwrap();
     let out = s.ok(&["duplicates"]);
-    assert!(out.contains("3 photos on network drives were not read"), "{out}");
+    assert!(out.contains("3 files on network drives were not read"), "{out}");
     assert!(!out.contains("harbor.jpg"), "{out}");
     let answer = json(&s, &["duplicates", "--json"]);
     assert_eq!(answer["not_compared"]["on_network_drives"], 3);
@@ -590,11 +590,22 @@ fn duplicates_leaves_a_network_drive_alone_until_it_is_named() {
 }
 
 #[test]
+fn duplicates_can_be_asked_of_photos_alone() {
+    let s = photos();
+    s.write("a.txt", b"made-up words");
+    s.write("b.txt", b"made-up words");
+    s.ok(&["scan", "media"]);
+    assert!(s.ok(&["duplicates"]).contains("a.txt"));
+    let out = s.ok(&["duplicates", "--photos"]);
+    assert!(out.contains("1 photo has copies") && !out.contains("a.txt"), "{out}");
+}
+
+#[test]
 fn duplicates_answer_in_json_too() {
     let s = photos();
     let answer = json(&s, &["duplicates", "--json"]);
     assert_eq!(answer["command"], "duplicates");
-    assert_eq!((&answer["photos"], &answer["found"]), (&3.into(), &1.into()));
+    assert_eq!((&answer["files"], &answer["found"]), (&3.into(), &1.into()));
     assert_eq!(answer["extra_bytes"], 3000);
     let group = &answer["groups"][0];
     assert_eq!((&group["bytes_each"], &group["extra_bytes"]), (&3000.into(), &3000.into()));

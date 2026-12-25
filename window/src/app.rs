@@ -90,7 +90,7 @@ const TABS: [(Tab, &str); 7] = [
     (Tab::Project, "Project"),
     (Tab::Age, "Age"),
     (Tab::Archive, "Free up space"),
-    (Tab::Duplicates, "Duplicate photos"),
+    (Tab::Duplicates, "Duplicates"),
     (Tab::LeftOut, "Not scanned"),
 ];
 

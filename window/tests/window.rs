@@ -343,7 +343,7 @@ fn picture() {
         "duplicates" => {
             window.state_mut().show(Tab::Duplicates);
             window.run_steps(2);
-            window.get_by_label("Find duplicate photos").click();
+            window.get_by_label("Find duplicates").click();
             window.run_steps(2);
             settle(&mut window);
         }

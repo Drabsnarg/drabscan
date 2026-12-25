@@ -104,15 +104,18 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// List photos that are there more than once, with exactly the same content
+    /// List files that are there more than once, with exactly the same content
     ///
-    /// Reads the photos that share their length with another. It only lists
+    /// Reads the files that share their length with another. It only lists
     /// them: nothing is moved, renamed or deleted.
     Duplicates {
         /// A scanned folder, or any folder inside one [default: everything scanned on this computer].
-        /// Photos on a network drive are read only when you name that drive here
+        /// Files on a network drive are read only when you name that drive here
         path: Option<PathBuf>,
-        /// How many photos to show, those with the most extra space first. 0 shows all
+        /// Look at photos only
+        #[arg(long)]
+        photos: bool,
+        /// How many files to show, those with the most extra space first. 0 shows all
         #[arg(long, default_value_t = 20)]
         limit: usize,
         /// Answer in JSON, for other programs
@@ -246,10 +249,10 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<(), Failure> {
             print_hits(&chosen, &query, limit, out)?;
             print_gaps(&chosen, &volumes, path.is_some(), out)
         }
-        Command::Duplicates { path, limit, json } => {
+        Command::Duplicates { path, photos, limit, json } => {
             let indexes = load(&store)?;
             let chosen = select(&indexes, &volumes, path.as_deref())?;
-            let found = find_duplicates(&chosen, path.is_some())?;
+            let found = find_duplicates(&chosen, path.is_some(), photos)?;
             if json {
                 let about = answers::About::of(&chosen, &volumes, path.is_some());
                 return answers::duplicates(about, &found, limit, out);
@@ -554,9 +557,9 @@ fn print_archive(
     Ok(())
 }
 
-/// Compares the photos of what was chosen. Naming a folder on a network drive
+/// Compares the files of what was chosen. Naming a folder on a network drive
 /// is what picks it.
-fn find_duplicates(chosen: &Selection, named: bool) -> Result<Found, Failure> {
+fn find_duplicates(chosen: &Selection, named: bool, photos: bool) -> Result<Found, Failure> {
     let show_progress = io::stderr().is_terminal();
     let picked = if named { chosen.views.as_slice() } else { &[] };
     let mut progress = |now: duplicates::Progress| {
@@ -564,7 +567,7 @@ fn find_duplicates(chosen: &Selection, named: bool) -> Result<Found, Failure> {
             let _ = write!(io::stderr(), "\r{:<60}", now.words());
         }
     };
-    let result = duplicates::look(chosen, picked, None, &mut progress);
+    let result = duplicates::look(chosen, picked, photos, None, &mut progress);
     if show_progress {
         let _ = write!(io::stderr(), "\r{:<60}\r", "");
     }
@@ -614,7 +617,7 @@ fn print_duplicates(
         writeln!(out, "\n{}", found.online_words())?;
     }
     if !found.unread.is_empty() {
-        writeln!(out, "\nCould not compare {}:", count(found.unread.len() as u64, "photo"))?;
+        writeln!(out, "\nCould not compare {}:", found.count(found.unread.len()))?;
         for (path, why) in found.unread.iter().take(shown.max(10)) {
             writeln!(out, "  {}: {why}", printable(path))?;
         }

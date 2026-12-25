@@ -85,7 +85,7 @@ pub enum Message {
     Checked(Box<Checked>),
     Changing(String),
     Changed(Change, Vec<Done>, Vec<String>),
-    /// How far the comparing of photos is.
+    /// How far the comparing of files is.
     Comparing(String),
     /// `None` if it was stopped.
     Compared(Result<Option<duplicates::Found>, String>),
@@ -252,13 +252,19 @@ pub fn check(data: PathBuf, change: Change, items: Vec<Item>, back: Back) {
     });
 }
 
-/// Looks for photos with the same content. Network drives are read only below
+/// Looks for files with the same content. Network drives are read only below
 /// the folders in `picked`.
-pub fn compare(scans: Arc<Vec<Index>>, picked: Vec<Vec<u8>>, cancel: Arc<AtomicBool>, back: Back) {
+pub fn compare(
+    scans: Arc<Vec<Index>>,
+    picked: Vec<Vec<u8>>,
+    photos_only: bool,
+    cancel: Arc<AtomicBool>,
+    back: Back,
+) {
     std::thread::spawn(move || {
         let mut progress = |now: duplicates::Progress| back.send(Message::Comparing(now.words()));
         let all = Selection::all(&scans);
-        let result = duplicates::look(&all, &picked, Some(&cancel), &mut progress);
+        let result = duplicates::look(&all, &picked, photos_only, Some(&cancel), &mut progress);
         let result = result.map_err(|e| format!("The system did not say which drives it has: {e}"));
         back.send(Message::Compared(result));
     });

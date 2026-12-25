@@ -1,4 +1,4 @@
-//! The list of duplicate photos in the window, with made-up photos.
+//! The list of duplicates in the window, with made-up files.
 
 use drabscan::index::Store;
 use drabscan_window::app::{App, Tab};
@@ -8,7 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-const FIND: &str = "Find duplicate photos";
+const FIND: &str = "Find duplicates";
 
 struct Setup {
     keep: tempfile::TempDir,
@@ -97,10 +97,24 @@ fn copies_are_listed_only_once_asked_for() {
     let mut window = s.scanned();
     assert!(!shows(&window, "IMG_0001.jpg"));
     click(&mut window, FIND);
-    window.get_by_label_contains("1 photo has copies");
+    window.get_by_label_contains("1 file has copies");
     window.get_by_label_contains("2 copies of");
     assert!(shows(&window, "harbor.jpg") && shows(&window, "IMG_0001.jpg"));
     assert!(!shows(&window, "IMG_0002.jpg"));
+}
+
+#[test]
+fn it_looks_at_every_file_or_only_at_photos() {
+    let s = Setup::new();
+    for name in ["a.txt", "b.txt"] {
+        s.photo(name, 5);
+    }
+    let mut window = s.scanned();
+    click(&mut window, FIND);
+    assert!(shows(&window, "a.txt") && shows(&window, "harbor.jpg"));
+    click(&mut window, "Photos only");
+    click(&mut window, FIND);
+    assert!(!shows(&window, "a.txt") && shows(&window, "harbor.jpg"));
 }
 
 #[test]
@@ -124,7 +138,7 @@ fn a_network_drive_is_read_only_when_it_is_ticked() {
     let s = Setup::new();
     let mut window = s.scanned_as_a_share();
     click(&mut window, FIND);
-    window.get_by_label_contains("3 photos on network drives were not read");
+    window.get_by_label_contains("3 files on network drives were not read");
     assert!(!shows(&window, "harbor.jpg"));
     click(&mut window, "Also read");
     assert!(!shows(&window, "harbor.jpg"), "a tick alone reads nothing");
