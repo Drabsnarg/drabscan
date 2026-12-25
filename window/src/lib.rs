@@ -8,6 +8,7 @@ mod art;
 mod browse;
 pub mod changes;
 mod changesview;
+mod duplicatesview;
 mod ffmpeg;
 mod film;
 mod history;

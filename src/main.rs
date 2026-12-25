@@ -3,6 +3,7 @@
 mod answers;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use drabscan::duplicates::{self, Found};
 use drabscan::index::{Index, NO_DATE, Store};
 use drabscan::job::{self, Event, Request};
 use drabscan::log::Log;
@@ -98,6 +99,21 @@ enum Command {
         path: Option<PathBuf>,
         /// How many results to show, largest first. 0 shows all
         #[arg(long, default_value_t = 100)]
+        limit: usize,
+        /// Answer in JSON, for other programs
+        #[arg(long)]
+        json: bool,
+    },
+    /// List photos that are there more than once, with exactly the same content
+    ///
+    /// Reads the photos that share their length with another. It only lists
+    /// them: nothing is moved, renamed or deleted.
+    Duplicates {
+        /// A scanned folder, or any folder inside one [default: everything scanned on this computer].
+        /// Photos on a network drive are read only when you name that drive here
+        path: Option<PathBuf>,
+        /// How many photos to show, those with the most extra space first. 0 shows all
+        #[arg(long, default_value_t = 20)]
         limit: usize,
         /// Answer in JSON, for other programs
         #[arg(long)]
@@ -229,6 +245,16 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<(), Failure> {
             }
             print_hits(&chosen, &query, limit, out)?;
             print_gaps(&chosen, &volumes, path.is_some(), out)
+        }
+        Command::Duplicates { path, limit, json } => {
+            let indexes = load(&store)?;
+            let chosen = select(&indexes, &volumes, path.as_deref())?;
+            let found = find_duplicates(&chosen, path.is_some())?;
+            if json {
+                let about = answers::About::of(&chosen, &volumes, path.is_some());
+                return answers::duplicates(about, &found, limit, out);
+            }
+            print_duplicates(&chosen, &found, limit, out)
         }
         Command::Info { .. } => unreachable!("answered above"),
         Command::Unread { path, json } => {
@@ -524,6 +550,77 @@ fn print_archive(
     if projects > 0 {
         let total = plan.size;
         table("Longest unchanged first", plan.projects, total, 0, Some(now), out)?;
+    }
+    Ok(())
+}
+
+/// Compares the photos of what was chosen. Naming a folder on a network drive
+/// is what picks it.
+fn find_duplicates(chosen: &Selection, named: bool) -> Result<Found, Failure> {
+    let show_progress = io::stderr().is_terminal();
+    let picked = if named { chosen.views.as_slice() } else { &[] };
+    let mut progress = |now: duplicates::Progress| {
+        if show_progress {
+            let _ = write!(io::stderr(), "\r{:<60}", now.words());
+        }
+    };
+    let result = duplicates::look(chosen, picked, None, &mut progress);
+    if show_progress {
+        let _ = write!(io::stderr(), "\r{:<60}\r", "");
+    }
+    match result {
+        // Nothing here can stop it, so there is always an answer.
+        Ok(found) => Ok(found.unwrap_or_default()),
+        Err(e) => fail(format!("The system did not say which drives it has: {e}")),
+    }
+}
+
+fn print_duplicates(
+    chosen: &Selection,
+    found: &Found,
+    limit: usize,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let now = text::now();
+    for part in &chosen.parts {
+        let path = printable(&part.index.dir_path(part.base));
+        writeln!(out, "{path}, scanned {}", age(now, part.index.scanned_at))?;
+    }
+    writeln!(out, "{}", found.words())?;
+    let shown = if limit == 0 { found.groups.len() } else { limit.min(found.groups.len()) };
+    for group in &found.groups[..shown] {
+        let copies = group.copies.len();
+        writeln!(out, "\n{copies} copies, {} each:", size(group.length))?;
+        for copy in &group.copies {
+            let more = copy.names_words().map_or(String::new(), |words| format!("  ({words})"));
+            writeln!(out, "  {}{more}", printable(&copy.path))?;
+        }
+    }
+    let rest = &found.groups[shown..];
+    if !rest.is_empty() {
+        let extra = rest.iter().fold(0u64, |sum, group| sum.saturating_add(group.extra()));
+        let more = number(rest.len() as u64);
+        let extra = size(extra);
+        writeln!(out, "\n{more} more with {extra} extra (show them with --limit 0)")?;
+    }
+    if found.network > 0 {
+        writeln!(
+            out,
+            "\n{}. To compare those of one drive, name it: drabscan duplicates <drive>",
+            found.network_words()
+        )?;
+    }
+    if found.online_only > 0 {
+        writeln!(out, "\n{}", found.online_words())?;
+    }
+    if !found.unread.is_empty() {
+        writeln!(out, "\nCould not compare {}:", count(found.unread.len() as u64, "photo"))?;
+        for (path, why) in found.unread.iter().take(shown.max(10)) {
+            writeln!(out, "  {}: {why}", printable(path))?;
+        }
+        if found.unread.len() > shown.max(10) {
+            writeln!(out, "  and more, which --json lists")?;
+        }
     }
     Ok(())
 }

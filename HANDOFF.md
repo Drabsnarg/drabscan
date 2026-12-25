@@ -1,5 +1,43 @@
 # Handoff
 
+## Not released: the list of duplicate photos (2026-12-25)
+
+Branch `claude/project-thread-1rb4n3`, made from `claude/drabscan-release` at fe150b6. The version
+number is unchanged. No pull request yet. Next: a review by a fresh session, then the owner's yes.
+
+The owner asked for photo cleanup and OK'd step one only: a view that **lists** exact duplicates.
+It moves, renames and deletes nothing. Not approved to start: moving extras with a preview and undo,
+look-alikes, junk and screenshots. All code is new, and the owner's own script was not used.
+
+- **`src/duplicates.rs`** takes the photos of the saved scans by their ending, keeps those that share
+  their length with another, reads the first 64 KB of each, and then the whole of those that are still
+  alike. Equal means equal length and SHA-256 (the `sha2` library, new, MIT or Apache-2.0).
+- **`drabscan duplicates [path]`**, also with `--json`.
+- **"Duplicate photos"** in the window (`window/src/duplicatesview.rs`), with Stop and an export.
+
+Worth a close look in the review:
+
+- `may_read`: a photo on a network drive is read only below a folder that was picked on that same drive.
+  In a terminal, naming it picks it. In the window it takes a tick and then the button. It is asked
+  again before each read, with the drives as they are then. `scripts/check-network-linux.sh` checks it
+  with real sshfs shares.
+- `Reader::read`: that files are opened only for reading, that a link is not followed, and that a photo
+  kept online only is not opened.
+- `id` on Windows, the only new unsafe code. It tells hard links apart from copies.
+
+Known limits:
+
+- One share scanned under two addresses can show each photo as a copy of itself, as the two files cannot
+  always be told to be one. This only makes the list wrong now, but **a later step that moves extras has
+  to rule it out first**.
+- Photos are read one at a time, which suits spinning disks and shares. An SSD could go faster.
+- Pictures that programs keep are in the list when a whole drive was scanned.
+- A Mac's copies that share their contents on the disk are listed, though deleting one frees little.
+
+Not tried: a real photo library, a real network share on Windows or a Mac, a real online-only photo, and
+anything by hand. The Windows and Mac parts were only linted from Linux, apart from what GitHub's
+machines test.
+
 ## Not released: codec details and preview (2026-12-24)
 
 Branch `claude/project-thread-jzo88f`, made from `claude/drabscan-release` after 1.2.0. The version

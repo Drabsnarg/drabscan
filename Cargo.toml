@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
 crc32fast = "1.5"
+sha2 = "0.11.3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
