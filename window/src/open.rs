@@ -1,5 +1,6 @@
-//! Shows a file or folder in the system's own file manager. A file is only ever
-//! shown in its folder, never opened, so nothing can be run by accident.
+//! Shows a file or folder in the system's own file manager. A file is shown in
+//! its folder and not opened, so nothing can be run by accident. The one that is
+//! opened is a film or sound the person chose to play, in their usual player.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -71,6 +72,57 @@ pub fn reveal(path: &[u8], folder: bool) -> io::Result<()> {
     start(command(&path, folder))
 }
 
+/// Endings that mean a film or a sound on every system. `.ts` is left out, as it
+/// is also a kind of program, and so is anything that could be one.
+const PLAYED: &str = "3g2 3gp aac ac3 aif aiff asf avi bwf caf dv f4v flac flv m2ts m2v m4a m4v \
+    mka mkv mov mp2 mp3 mp4 mpeg mpg mts mxf oga ogg ogv opus vob w64 wav webm wma wmv";
+
+/// Whether a file may be handed to the usual player, judged by its name.
+pub fn has_player(path: &Path) -> bool {
+    let ending = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    ending.is_some_and(|ending| PLAYED.split_whitespace().any(|known| known == ending))
+}
+
+/// Opens a film or sound in the player the person usually uses.
+pub fn in_player(path: &Path) -> io::Result<()> {
+    // A link could lead to anything, so only a real file will do.
+    if !has_player(path) || !std::fs::symlink_metadata(path)?.is_file() {
+        return Err(io::Error::other("it is not a film or sound file"));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        use windows::core::{PCWSTR, w};
+        let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: the name ends in zero and outlives the call.
+        let answer = unsafe {
+            let name = PCWSTR(name.as_ptr());
+            ShellExecuteW(None, w!("open"), name, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL)
+        };
+        // Up to 32 is an error, says Windows. 31 is that no program is set for it.
+        match answer.0 as isize {
+            33.. => Ok(()),
+            31 => Err(io::Error::other("Windows has no player set for this type of file")),
+            code => Err(io::Error::other(format!("Windows said no, with code {code}"))),
+        }
+    }
+    #[cfg(not(windows))]
+    start(player(path))
+}
+
+#[cfg(not(windows))]
+fn player(path: &Path) -> Command {
+    let mac = cfg!(target_os = "macos");
+    let mut command = Command::new(if mac { "open" } else { "xdg-open" });
+    if mac {
+        command.arg("--");
+    }
+    command.arg(path);
+    command
+}
+
 fn start(mut command: Command) -> io::Result<()> {
     let mut child = command.spawn()?;
     // Collects the finished program, so that none are left behind.
@@ -92,6 +144,31 @@ mod tests {
         let page = "https://github.com/Drabsnarg/drabscan/releases/tag/v1.2.0";
         let browser = browser(page);
         assert_eq!(browser.get_args().collect::<Vec<_>>(), [page]);
+    }
+
+    #[test]
+    fn only_a_real_film_is_handed_to_the_player() {
+        let keep = tempfile::tempdir().unwrap();
+        for name in ["run.exe", "run.sh", "a.mov.lnk", "page.html", "code.ts", "mov"] {
+            let file = keep.path().join(name);
+            std::fs::write(&file, "").unwrap();
+            assert!(in_player(&file).is_err(), "{name}");
+        }
+        // A folder can be called anything, and on a Mac it can be a program.
+        let folder = keep.path().join("folder.mov");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(in_player(&folder).is_err());
+        assert!(in_player(&keep.path().join("missing.mov")).is_err());
+        assert!(has_player(Path::new("A001.MXF")));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_player_is_given_the_file_itself() {
+        let given = words(&player(Path::new("/a/x y.mov")));
+        let wanted =
+            if cfg!(target_os = "macos") { "open -- /a/x y.mov" } else { "xdg-open /a/x y.mov" };
+        assert_eq!(given, wanted);
     }
 
     #[cfg(windows)]

@@ -166,6 +166,11 @@ fn fetch(want: &Want, volumes: impl Fn() -> Option<Volumes>) -> Got {
     }
 }
 
+/// Whether reading a file would first download it.
+pub(crate) fn online_only(path: &Path) -> bool {
+    system::online_only(path)
+}
+
 /// The first part of a file, if it reads as text.
 fn beginning(path: &Path) -> Option<String> {
     use std::io::Read;

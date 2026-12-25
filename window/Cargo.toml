@@ -9,6 +9,7 @@ repository = "https://github.com/Drabsnarg/drabscan"
 publish = false
 
 [dependencies]
+cpal = "0.18"
 drabscan = { path = ".." }
 eframe = { version = "0.38.1", default-features = false, features = [
     "accesskit",

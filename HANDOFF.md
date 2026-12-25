@@ -1,10 +1,41 @@
 # Handoff
 
-## Where it stands: 1.2.0, the check for updates (2026-12-24)
+## Not merged: the player (branch `claude/drabscan-player`, 2026-12-24)
+
+Made from `claude/drabscan-release` at 1.2.0. The owner asked for a video player in drabscan, on a
+branch of its own. Codec details and preview, and file operations, are on other branches. Not merged, no
+version set. A fresh session reviewed 46e3fac and found six faults, the worst a freeze on a damaged film
+whose complaints filled the pipe; all are fixed, and the fixes wait for a recheck. The owner chose this way of playing, with the person's own FFmpeg, over only
+opening the usual player and over shipping the decoders.
+
+- **FFmpeg is the person's own**, found on the `PATH` and started as a separate program
+  (`window/src/ffmpeg.rs`, which the preview branch may share, so keep it the same in both). Nothing of it
+  is in drabscan, so the licence stays MIT and the installer small. Windows' own decoders were passed over
+  because they do not list ProRes, DNxHR or MXF.
+- **`film.rs`** asks `ffprobe` what is in a file, then reads plain pictures from one `ffmpeg` and sound
+  from another. **`sound.rs`** hands the sound to the loudspeaker through the `cpal` library (Apache-2.0,
+  new), and what was heard is the clock that the picture follows. **`player.rs`** draws it over the window.
+- **"Open in your usual player"** works without FFmpeg (`open::in_player`). It takes a real file with a
+  film or sound ending only, never a link or a folder. This is the first time drabscan opens a file.
+- On Linux, building needs `libasound2-dev` and the `.deb` now depends on `libasound2`.
+
+Tried on Linux only, with the real window on a virtual screen: H.264, ProRes in 4K and MPEG-2 in MXF with
+two sound tracks played, the frame number shown was the one drawn into the picture, and flashes came
+30 to 60 ms after their beeps, with the screen drawn by the processor. The Windows and Mac parts were
+only linted from Linux, apart from what GitHub's machines test. Nobody has heard it on a real loudspeaker.
+
+Worth a close look in the review:
+
+- Files made to do harm: the list of formats and the `file` protocol in `ffmpeg.rs`, and that a playlist
+  is refused (`a_list_of_other_files_is_refused` in `film.rs`).
+- That only a press of "Play" reads a file, and that an online-only one is never read.
+- That no `ffmpeg` is left running after the player closes (`put_down` in `film.rs`).
+- Unplugging headphones while it plays, which nobody has tried.
+
+## 1.2.0, the check for updates, released 2026-12-24
 
 Branch `claude/project-thread-o4autb`, made from `claude/drabscan-release` after 1.1.0 was published.
-Not released: it needs a review by a fresh session, then the owner's yes. The version is already set to
-1.2.0, so that the reviewed commit can be the tagged one.
+Reviewed, and released on 2026-12-24.
 
 The owner asked for drabscan to check git for updates, offer them, and have a tick box that allows the
 automatic check. What was built:
