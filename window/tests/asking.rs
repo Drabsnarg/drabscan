@@ -2,7 +2,7 @@
 
 use drabscan::index::Store;
 use drabscan_window::app::{App, Tab, View};
-use drabscan_window::changes::Bin;
+use drabscan_window::changes::{Bin, Binned};
 use eframe::egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -15,9 +15,10 @@ use std::time::{Duration, Instant};
 struct Aside(PathBuf);
 
 impl Bin for Aside {
-    fn take(&self, path: &Path) -> Result<(), String> {
+    fn take(&self, path: &Path) -> Result<Binned, String> {
         fs::create_dir_all(&self.0).unwrap();
-        fs::rename(path, self.0.join(path.file_name().unwrap())).map_err(|e| e.to_string())
+        fs::rename(path, self.0.join(path.file_name().unwrap())).map_err(|e| e.to_string())?;
+        Ok(Binned::InBin)
     }
 }
 
@@ -271,4 +272,49 @@ fn picture() {
     window.run_steps(3);
     let chosen = std::path::Path::new(&out).with_extension("chosen.png");
     window.render().unwrap().save(chosen).unwrap();
+}
+
+/// Only a click on a file itself lets the preview read it from a network drive.
+/// Choosing several can leave the preview on one that the keys passed.
+#[test]
+fn choosing_several_on_a_share_reads_only_what_was_clicked() {
+    for held in [Modifiers::SHIFT, Modifiers::COMMAND] {
+        let mut s = Setup::new();
+        for name in ["a", "b", "c"] {
+            fs::write(s.at(&format!("media/{name}.txt")), format!("words of {name}")).unwrap();
+        }
+        // As if the folder had been on a share when it was scanned.
+        let store = Store { folder: s.at("data") };
+        let mut index = store.load_all().unwrap().0.remove(0);
+        index.network = true;
+        store.save(&index).unwrap();
+        s.window = Harness::builder()
+            .with_size([1280.0, 800.0])
+            .build_eframe(move |cc| App::new(cc.egui_ctx.clone(), store));
+        settle(&mut s.window);
+        s.window.state_mut().set_view(View::Files);
+        s.window.state_mut().show(Tab::Find);
+        settle(&mut s.window);
+        let wait = |s: &mut Setup| {
+            for _ in 0..60 {
+                s.window.step();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        s.press(Key::ArrowDown);
+        assert_eq!(s.chosen(), ["a.txt"]);
+        s.row("b.txt", held);
+        if held == Modifiers::COMMAND {
+            // It was clicked, so it is read. Unticked, the preview goes to `a`.
+            wait(&mut s);
+            assert!(s.says("words of b"));
+            s.row("b.txt", held);
+        }
+        wait(&mut s);
+        assert_eq!(s.window.state().chosen_name().as_deref(), Some("a.txt"));
+        assert!(!s.says("words of a"), "{held:?}");
+        s.row("a.txt", Modifiers::NONE);
+        wait(&mut s);
+        assert!(s.says("words of a"), "a click still reads it");
+    }
 }

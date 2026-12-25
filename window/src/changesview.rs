@@ -1,7 +1,7 @@
 //! Asking about a change to files, showing how it goes, and what came of it.
 
 use crate::app::App;
-use crate::changes::{BIN, Change, Checked, Did, Done, Item, Ready};
+use crate::changes::{BIN, Change, Checked, Did, Done, Item, Original, Ready};
 use crate::open::system_path;
 use crate::theme::{DIM, LAMP, LIVE};
 use crate::work;
@@ -255,7 +255,7 @@ impl App {
         for Done { from, result } in &done {
             let left = match result {
                 Ok(Did::Copied(_)) => continue,
-                Ok(Did::MovedByCopy(_, Some(why))) => {
+                Ok(Did::MovedByCopy(_, Original::Stays(why))) => {
                     lines.push(format!("{}: copied, but the original stays: {why}", name(from)));
                     continue;
                 }
@@ -263,7 +263,15 @@ impl App {
                     lines.push(format!("{}: {why}", name(from)));
                     continue;
                 }
-                Ok(Did::Renamed(_) | Did::Moved(_) | Did::MovedByCopy(..) | Did::Trashed) => from,
+                Ok(did) => {
+                    let for_good = Did::DeletedForGood == *did
+                        || matches!(did, Did::MovedByCopy(_, Original::DeletedForGood));
+                    if for_good {
+                        lines
+                            .push(format!("{}: deleted for good, as you told Windows", name(from)));
+                    }
+                    from
+                }
             };
             self.changing.gone.insert(left.as_os_str().as_encoded_bytes().to_vec(), now);
             self.changing.touched.extend(left.parent().map(Path::to_path_buf));
@@ -271,8 +279,8 @@ impl App {
         if lines.is_empty() {
             self.messages.push(told(&done));
         } else {
-            let well = done.len() - lines.len();
-            let title = format!("{well} of {} done", done.len());
+            let failed = done.iter().filter(|d| d.result.is_err()).count();
+            let title = format!("{} of {} done", done.len() - failed, done.len());
             self.changing.sheet = Some(Sheet::Told { title, lines });
         }
         self.after_change();

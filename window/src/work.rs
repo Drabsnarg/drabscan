@@ -2,7 +2,9 @@
 //! answering while a drive is slow to.
 
 use crate::apps::{Apps, Control, InstalledApp, Outcome, Step, batch};
-use crate::changes::{self, Bin, Care, Change, Checked, Did, Done, Item, Step as Changing};
+use crate::changes::{
+    self, Bin, Care, Change, Checked, Did, Done, Item, Original, Step as Changing,
+};
 use crate::update::{Releases, Version};
 use drabscan::index::{Index, NO_DATE, Store};
 use drabscan::job::{self, DriveRow, Event, Request};
@@ -245,6 +247,30 @@ pub fn check(data: PathBuf, change: Change, items: Vec<Item>, back: Back) {
     });
 }
 
+const COPIED: &str = ", copied ";
+
+/// What the log says about one item.
+fn change_line(done: &Done) -> String {
+    let shown = |path: &std::path::Path| printable(path.as_os_str().as_encoded_bytes());
+    let from = shown(&done.from);
+    match &done.result {
+        Ok(Did::Renamed(to)) => format!("renamed: {from} to {}", shown(to)),
+        Ok(Did::Copied(to)) => format!("copied: {from} to {}", shown(to)),
+        Ok(Did::Moved(to)) => format!("moved: {from} to {}", shown(to)),
+        Ok(Did::MovedByCopy(to, original)) => {
+            let (what, original) = match original {
+                Original::InBin => ("moved", format!("original in the {}", changes::BIN)),
+                Original::DeletedForGood => ("moved", "original deleted for good".into()),
+                Original::Stays(why) => ("copied", format!("original stays: {why}")),
+            };
+            format!("{what}: {from} to {}, {original}", shown(to))
+        }
+        Ok(Did::Trashed) => format!("moved to the {}: {from}", changes::BIN),
+        Ok(Did::DeletedForGood) => format!("deleted for good, as Windows was told: {from}"),
+        Err(why) => format!("not changed: {from}: {why}"),
+    }
+}
+
 /// Does what was confirmed, and writes each result in the log.
 pub fn change(
     data: PathBuf,
@@ -263,16 +289,27 @@ pub fn change(
             Change::Move(_) => "Moving",
             Change::Trash => "Moving to the bin",
         };
+        let log = Log::new(data.clone());
+        let mut problems = Vec::new();
         let mut now = String::new();
         let mut step = |step: Changing| {
-            let words = match step {
+            now = match step {
                 Changing::Started(at, path) => {
-                    now = format!("{doing} {} of {of}: {}", at + 1, shown(path));
-                    now.clone()
+                    format!("{doing} {} of {of}: {}", at + 1, shown(path))
                 }
-                Changing::Copied(bytes) => format!("{now}, {} copied", size(bytes)),
+                Changing::Copied(bytes) => {
+                    let what = now.split(COPIED).next().unwrap_or_default();
+                    format!("{what}{COPIED}{}", size(bytes))
+                }
+                // At once, so that the log is right even if the next one ends badly.
+                Changing::Ended(done) => {
+                    if let Err(e) = log.note(&change_line(done)) {
+                        problems = vec![format!("Could not write to the log: {e}")];
+                    }
+                    return;
+                }
             };
-            back.send(Message::Changing(words));
+            back.send(Message::Changing(now.clone()));
         };
         let done = match Care::current(&data) {
             Ok(care) => changes::run(&checked, keep_both, &care, &*bin, &cancel, &mut step),
@@ -285,27 +322,6 @@ pub fn change(
                 checked.ready.iter().map(left).collect()
             }
         };
-        let log = Log::new(data);
-        let mut problems = Vec::new();
-        for Done { from, result } in &done {
-            let from = shown(from);
-            let line = match result {
-                Ok(Did::Renamed(to)) => format!("renamed: {from} to {}", shown(to)),
-                Ok(Did::Copied(to)) => format!("copied: {from} to {}", shown(to)),
-                Ok(Did::Moved(to)) => format!("moved: {from} to {}", shown(to)),
-                Ok(Did::MovedByCopy(to, None)) => {
-                    format!("moved: {from} to {}, original in the {}", shown(to), changes::BIN)
-                }
-                Ok(Did::MovedByCopy(to, Some(why))) => {
-                    format!("copied: {from} to {}, original stays: {why}", shown(to))
-                }
-                Ok(Did::Trashed) => format!("moved to the {}: {from}", changes::BIN),
-                Err(why) => format!("not changed: {from}: {why}"),
-            };
-            if let Err(e) = log.note(&line) {
-                problems = vec![format!("Could not write to the log: {e}")];
-            }
-        }
         back.send(Message::Changed(checked.change, done, problems));
     });
 }

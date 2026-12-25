@@ -1,7 +1,7 @@
 //! The system's own Recycle Bin or Trash. Each of these either takes the whole
 //! item or leaves it where it is. None falls back to deleting it.
 
-use crate::changes::Bin;
+use crate::changes::{Bin, Binned};
 use std::path::Path;
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -26,7 +26,7 @@ pub fn of_this_system() -> Trash {
 }
 
 impl Bin for Trash {
-    fn take(&self, path: &Path) -> Result<(), String> {
+    fn take(&self, path: &Path) -> Result<Binned, String> {
         system::take(self, path)
     }
 }
@@ -36,7 +36,7 @@ impl Bin for Trash {
 #[cfg(not(any(windows, target_os = "macos")))]
 mod system {
     use super::Trash;
-    use crate::changes::{numbered, rename_new};
+    use crate::changes::{Binned, numbered, rename_new};
     use std::ffi::OsStr;
     use std::fs::{self, DirBuilder, OpenOptions};
     use std::io::{self, Write};
@@ -44,8 +44,10 @@ mod system {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     use std::path::Path;
 
-    pub fn take(trash: &Trash, path: &Path) -> Result<(), String> {
-        bin(trash, path).map_err(|e| format!("could not go to the Trash: {e}"))
+    pub fn take(trash: &Trash, path: &Path) -> Result<Binned, String> {
+        bin(trash, path)
+            .map(|()| Binned::InBin)
+            .map_err(|e| format!("could not go to the Trash: {e}"))
     }
 
     /// Makes a folder for this account alone, or takes one that is.
@@ -123,16 +125,18 @@ mod system {
 #[cfg(target_os = "macos")]
 mod system {
     use super::Trash;
+    use crate::changes::Binned;
     use objc2_foundation::{NSFileManager, NSString, NSURL};
     use std::path::Path;
 
-    pub fn take(_: &Trash, path: &Path) -> Result<(), String> {
+    pub fn take(_: &Trash, path: &Path) -> Result<Binned, String> {
         let name = path.to_str().ok_or("has a name that cannot be passed to the Trash")?;
         objc2::rc::autoreleasepool(|_| {
             let url = NSURL::fileURLWithPath(&NSString::from_str(name));
             // Where a drive has no Trash this fails, and deletes nothing.
             NSFileManager::defaultManager()
                 .trashItemAtURL_resultingItemURL_error(&url, None)
+                .map(|()| Binned::InBin)
                 .map_err(|e| format!("could not go to the Trash: {}", e.localizedDescription()))
         })
     }
@@ -141,6 +145,7 @@ mod system {
 #[cfg(windows)]
 mod system {
     use super::Trash;
+    use crate::changes::Binned;
     use std::cell::Cell;
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
@@ -156,7 +161,7 @@ mod system {
     };
     use windows::core::{HRESULT, PCWSTR, Ref, Result as Answer, implement};
 
-    pub fn take(_: &Trash, path: &Path) -> Result<(), String> {
+    pub fn take(_: &Trash, path: &Path) -> Result<Binned, String> {
         // Windows would drop the dot or space and take the file without it.
         let odd = |part: &std::ffi::OsStr| {
             let part = part.to_string_lossy();
@@ -181,7 +186,7 @@ mod system {
         .unwrap_or_else(|_| Err("could not go to the Recycle Bin".into()))
     }
 
-    fn recycle(path: &Path) -> Result<(), String> {
+    fn recycle(path: &Path) -> Result<Binned, String> {
         let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         let seen = Rc::new(Seen::default());
         let sink: IFileOperationProgressSink = Sink(seen.clone()).into();
@@ -209,7 +214,8 @@ mod system {
             Err(e) => Err(format!("could not go to the Recycle Bin: {}", e.message())),
             Ok(true) => Err("was left alone, as it was stopped in Windows' own window".into()),
             Ok(false) => match seen.ended.get() {
-                Some(result) if result.is_ok() => Ok(()),
+                Some(result) if result.is_ok() && seen.in_bin.get() => Ok(Binned::InBin),
+                Some(result) if result.is_ok() => Ok(Binned::ForGood),
                 Some(result) => {
                     Err(format!("could not go to the Recycle Bin: {}", result.message()))
                 }
@@ -223,6 +229,8 @@ mod system {
         /// Windows was about to delete it for good.
         no_bin: Cell<bool>,
         ended: Cell<Option<HRESULT>>,
+        /// Windows named the item that it made in the bin.
+        in_bin: Cell<bool>,
     }
 
     /// Hears what Windows is about to do, and stops it when that is not the bin.
@@ -239,7 +247,8 @@ mod system {
             }
             Ok(())
         }
-        fn PostDeleteItem(&self, _: u32, _: Item, result: HRESULT, _: Item) -> Answer<()> {
+        fn PostDeleteItem(&self, _: u32, _: Item, result: HRESULT, made: Item) -> Answer<()> {
+            self.0.in_bin.set(made.is_some());
             self.0.ended.set(Some(result));
             Ok(())
         }

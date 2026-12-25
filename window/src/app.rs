@@ -195,6 +195,8 @@ pub struct App {
     pub(crate) bring: Option<usize>,
     /// When they last did, on the window's clock.
     pub(crate) moved: Option<f64>,
+    /// The item that was clicked last, if the keys have not moved on since.
+    pub(crate) clicked: Option<Vec<u8>>,
     /// How many items stand side by side in the list.
     pub(crate) across: usize,
     /// Whether the search box is to be typed in next.
@@ -286,6 +288,7 @@ impl App {
             bin: Arc::new(trash::of_this_system()),
             bring: None,
             moved: None,
+            clicked: None,
             across: 1,
             to_search: false,
             advanced: false,

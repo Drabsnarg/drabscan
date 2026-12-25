@@ -343,11 +343,13 @@ impl App {
         self.chosen = Some(next_path);
         self.bring = Some(next);
         self.moved = Some(self.back.ctx.input(|i| i.time));
+        self.clicked = None;
     }
 
     /// Takes over a click on an item.
     pub(crate) fn choose(&mut self, path: Vec<u8>, choice: Choice) {
         self.moved = None;
+        self.clicked = Some(path.clone());
         let hits = || self.found.iter().flat_map(|f| f.hits.iter().map(|h| &h.path));
         match choice {
             Choice::Only => self.marked = BTreeSet::from([path.clone()]),
@@ -423,12 +425,18 @@ impl App {
         }
     }
 
+    /// Whether the chosen item itself was clicked. After a click that chooses
+    /// several, or unticks one, the preview can be on another.
+    fn was_clicked(&self) -> bool {
+        self.chosen.is_some() && self.chosen == self.clicked
+    }
+
     /// Whether the preview may read the chosen file. One on a network drive is
     /// read only after a click on it. With the keys, one on this computer is
     /// read when they have rested on it for a moment.
     fn may_read(&self, ui: &Ui, far: bool) -> bool {
         if far {
-            return self.moved.is_none();
+            return self.was_clicked();
         }
         const REST: f64 = 0.3;
         let since = self.moved.map_or(REST, |moved| ui.input(|i| i.time) - moved);
@@ -603,7 +611,7 @@ impl App {
     fn preview(&mut self, ui: &mut Ui, hit: &Hit, actions: &mut Vec<Action>) {
         let told = Told::of(hit);
         let networks = self.networks();
-        let clicked = self.moved.is_none();
+        let clicked = self.was_clicked();
         let read = self.may_read(ui, far(&told, &networks));
         egui::ScrollArea::vertical().id_salt("preview scroll").auto_shrink(false).show(ui, |ui| {
             let width = ui.available_width();

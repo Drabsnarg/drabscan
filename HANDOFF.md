@@ -22,13 +22,28 @@ Worth a close look in the review, as these can lose files:
 
 - `rename_new`: it must never replace. Linux and Mac use the system's own exclusive rename. Drives that
   do not know it go through `rename_reserved`, which takes the name with an empty file or folder first.
-- `copy_new`: the only place that deletes, and only the `.drabscan-copy-…` it has just made.
+- `copy_new`: deletes only the `.drabscan-copy-…` it has just made (`remove_own`). A `census` of the
+  original before and after the copy finds work that was saved meanwhile, and each file is synced.
 - Windows: `PreDeleteItem` stops a delete that would not go to the bin, and `FOF_WANTNUKEWARNING` has
   Windows ask about what is too big for it. The first has not met a drive without a bin, nor the second a
   file that is too big.
 - `Care::holds_back` and `look`, for what must never be moved or deleted.
-- A folder's own date is compared between the question and the act, but not what lies deeper in it.
+- Between the question and the act only a folder's own date is compared, not what lies deeper in it. A
+  folder on the way to the bin or renamed takes that along, so nothing is lost.
 - A folder that holds online-only files can go to the bin. Only a file chosen by itself is refused.
+
+A fresh session reviewed 374e009 and found three faults: work saved deep in a folder during a move to
+another drive was missing from the copy, a rename in a case-sensitive folder on Windows could replace
+another file, and an original could be binned before its copy was on the drive. These, "deleted for
+good" being told as binned, the log being written only at the end, and most of the smaller points are
+fixed, each of the first five with a test. The fixes need a short recheck.
+
+Another session found that choosing several items could leave the preview on one that was only passed
+with the arrow keys, and read it from a network drive. The preview now goes by the item that was clicked
+(`App::was_clicked`), with a test.
+
+Known: on Linux a copy does not keep extended attributes. A sync for each file makes copies of very many
+small files slow.
 
 Not tried by hand, by anyone: any of it on a real Windows PC or Mac, a real network share, and a drive
 without a Recycle Bin. Tests use throwaway files, and on Windows and a Mac one test puts a small made-up

@@ -9,6 +9,7 @@
 use crate::art::online_only;
 use drabscan::text::size;
 use drabscan::volumes::{Kind, Volumes, exact, is_inside, path_key, resolve};
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, Metadata};
 use std::io;
@@ -69,10 +70,28 @@ pub enum Did {
     Renamed(PathBuf),
     Copied(PathBuf),
     Moved(PathBuf),
-    /// Copied to another drive. The original is in the bin, or still in its
-    /// place for the reason given.
-    MovedByCopy(PathBuf, Option<String>),
+    /// Copied to another drive.
+    MovedByCopy(PathBuf, Original),
     Trashed,
+    /// Windows asked whether to, as it was too big for the bin, and was told yes.
+    DeletedForGood,
+}
+
+/// Where the original of a copy is now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Original {
+    InBin,
+    DeletedForGood,
+    /// In its place, and why.
+    Stays(String),
+}
+
+/// What became of something handed to the bin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Binned {
+    InBin,
+    /// The person told the system itself to delete it instead.
+    ForGood,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,14 +103,17 @@ pub struct Done {
 pub enum Step<'a> {
     /// Counted from 0.
     Started(usize, &'a Path),
-    /// How much of the present item has been copied.
+    /// How much of the present item has been copied. The last of these comes
+    /// when all of it has been.
     Copied(u64),
+    /// The result, before the next one starts.
+    Ended(&'a Done),
 }
 
 /// Where deleted files go, so that tests need not use the real one.
 pub trait Bin: Send + Sync + 'static {
     /// Puts it in the bin whole, or leaves it where it is and says why.
-    fn take(&self, path: &Path) -> Result<(), String>;
+    fn take(&self, path: &Path) -> Result<Binned, String>;
 }
 
 /// What must stay where it is.
@@ -239,24 +261,36 @@ fn only_case_differs(from: &Path, to: &Path) -> bool {
     from != to && from.parent() == to.parent() && lower(from) == lower(to) && same(from, to)
 }
 
-#[cfg(unix)]
-fn same(a: &Path, b: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let id = |p: &Path| fs::symlink_metadata(p).map(|d| (d.dev(), d.ino())).ok();
-    // Two hard links are two names, and only a disk that ignores case has one.
-    let listed = |p: &Path| {
-        let entries = p.parent().and_then(|f| fs::read_dir(f).ok());
-        entries
-            .is_some_and(|mut e| e.any(|e| e.is_ok_and(|e| Some(&*e.file_name()) == p.file_name())))
+/// Whether a name that answers is only another way to write the first one. On a
+/// disk that tells case apart, or for two hard links, both are listed.
+fn same(from: &Path, to: &Path) -> bool {
+    #[cfg(unix)]
+    if identity(from).is_none() || identity(from) != identity(to) {
+        return false;
+    }
+    let Some(entries) = from.parent().and_then(|f| fs::read_dir(exact(f)).ok()) else {
+        return false;
     };
-    id(a).is_some() && id(a) == id(b) && !listed(b)
+    let mut names = entries.map(|e| e.map(|e| e.file_name()));
+    // An entry that cannot be read might be the one.
+    exists(from) && !names.any(|n| n.map_or(true, |n| Some(&*n) == to.file_name()))
 }
 
-#[cfg(not(unix))]
-fn same(_: &Path, _: &Path) -> bool {
-    // Windows compares names without case, unless a folder was told otherwise,
-    // and then the rename itself finds the name taken.
-    true
+#[cfg(unix)]
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::symlink_metadata(path).map(|d| (d.dev(), d.ino())).ok()
+}
+
+/// Whether `into` is `folder` or lies in it, also when it is reached another way.
+fn lies_in(into: &Path, folder: &Path) -> bool {
+    #[cfg(unix)]
+    if let Some(folder) = identity(folder)
+        && into.ancestors().any(|p| identity(p) == Some(folder))
+    {
+        return true;
+    }
+    is_inside(&path_key(into), &path_key(folder))
 }
 
 /// Finds out what a change would do. This reads names and dates and changes
@@ -315,7 +349,7 @@ fn goes(item: &Item, change: &Change, into: Option<&Path>) -> Result<bool, Strin
     }
     let Some(into) = into else { return Ok(false) };
     let from = resolve(&item.path).unwrap_or(item.path.clone());
-    if item.folder && is_inside(&path_key(into), &path_key(&from)) {
+    if item.folder && lies_in(into, &from) {
         return Err("cannot go into itself".into());
     }
     let here = from.parent().is_some_and(|p| path_key(p) == path_key(into));
@@ -411,6 +445,7 @@ pub fn run(
             })
         };
         done.push(Done { from, result });
+        step(Step::Ended(&done[at]));
     }
     done
 }
@@ -428,10 +463,14 @@ fn one(
     let folder = ready.item.folder;
     let name = from.file_name().ok_or("has no name")?;
     match change {
-        Change::Trash => bin.take(from).map(|()| Did::Trashed),
+        Change::Trash => bin.take(from).map(|binned| match binned {
+            Binned::InBin => Did::Trashed,
+            Binned::ForGood => Did::DeletedForGood,
+        }),
         Change::Rename(name) => {
             let to = from.with_file_name(name);
-            let renamed = if only_case_differs(from, &to) {
+            // Windows changes the case of a name without being told to replace.
+            let renamed = if cfg!(unix) && only_case_differs(from, &to) {
                 fs::rename(exact(from), exact(&to))
             } else {
                 rename_new(from, &to)
@@ -453,13 +492,22 @@ fn one(
             } else {
                 bin.take(from)
             };
-            Ok(Did::MovedByCopy(to, binned.err()))
+            Ok(Did::MovedByCopy(
+                to,
+                match binned {
+                    Ok(Binned::InBin) => Original::InBin,
+                    Ok(Binned::ForGood) => Original::DeletedForGood,
+                    Err(why) => Original::Stays(why),
+                },
+            ))
         }
     }
 }
 
 fn worded(error: &io::Error) -> String {
     match error.kind() {
+        // It names the file in a folder that it is about.
+        _ if error.get_ref().is_some() => format!("could not be changed: {error}"),
         io::ErrorKind::AlreadyExists => "was left alone, as its name is taken there".into(),
         io::ErrorKind::PermissionDenied => "could not be changed: permission denied".into(),
         io::ErrorKind::StorageFull => "does not fit: the drive is full".into(),
@@ -562,6 +610,9 @@ fn rename_reserved(from: &Path, to: &Path) -> io::Result<()> {
         fs::create_dir(to)?;
         // A folder replaces only an empty one.
         fs::rename(from, to).inspect_err(|_| drop(fs::remove_dir(to)))
+    } else if fs::hard_link(from, to).is_ok() {
+        // A second name never replaces anything. Then the first one goes.
+        fs::remove_file(from).inspect_err(|_| drop(fs::remove_file(to)))
     } else {
         fs::OpenOptions::new().write(true).create_new(true).open(to)?;
         fs::rename(from, to).inspect_err(|_| {
@@ -578,11 +629,13 @@ const TICK: Duration = Duration::from_millis(200);
 struct Copying<'a> {
     cancel: &'a AtomicBool,
     copied: AtomicU64,
+    /// Waits until a copied file is on the drive, and says if it is not.
+    settle: fn(&Path) -> io::Result<()>,
 }
 
 impl<'a> Copying<'a> {
     fn new(cancel: &'a AtomicBool) -> Copying<'a> {
-        Copying { cancel, copied: AtomicU64::new(0) }
+        Copying { cancel, copied: AtomicU64::new(0), settle: on_the_drive }
     }
 
     fn stopped(&self) -> io::Result<()> {
@@ -593,8 +646,58 @@ impl<'a> Copying<'a> {
     }
 }
 
+/// Something in a folder that is copied, as it was at one moment.
+#[derive(Debug, PartialEq, Eq)]
+struct Seen {
+    stamp: Stamp,
+    /// When anything about it last changed, which nobody can set back.
+    touched: Option<(i64, i64)>,
+    /// Where a link leads.
+    leads: Option<PathBuf>,
+}
+
+/// Everything in it by its path below `top`, with `top` itself first.
+type Census = BTreeMap<PathBuf, Seen>;
+
+fn census(top: &Path, copying: &Copying) -> io::Result<Census> {
+    let mut seen = Census::new();
+    let mut left = vec![PathBuf::new()];
+    while let Some(below) = left.pop() {
+        copying.stopped()?;
+        let path = exact(&inside(top, &below));
+        let details = fs::symlink_metadata(&path).map_err(|e| named(&path, e))?;
+        if details.is_dir() {
+            for entry in fs::read_dir(&path).map_err(|e| named(&path, e))? {
+                left.push(below.join(entry.map_err(|e| named(&path, e))?.file_name()));
+            }
+        }
+        let leads = details.is_symlink().then(|| fs::read_link(&path)).transpose()?;
+        #[cfg(unix)]
+        let touched = {
+            use std::os::unix::fs::MetadataExt;
+            Some((details.ctime(), details.ctime_nsec()))
+        };
+        #[cfg(not(unix))]
+        let touched = None;
+        seen.insert(below, Seen { stamp: stamp(&details), touched, leads });
+    }
+    Ok(seen)
+}
+
+/// Joining nothing would add a separator.
+fn inside(top: &Path, below: &Path) -> PathBuf {
+    if below.as_os_str().is_empty() { top.into() } else { top.join(below) }
+}
+
+/// Says which one of many files an error is about.
+fn named(path: &Path, error: io::Error) -> io::Error {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    io::Error::new(error.kind(), format!("{name}: {error}"))
+}
+
 /// Copies under a name of our own, and gives the copy its real name only when it
-/// is whole. A copy that fails is removed, and nothing else ever is.
+/// is whole, on the drive, and still the same as the original. A copy that fails
+/// is removed, and nothing else ever is.
 fn copy_new(
     ready: &Ready,
     into: &Path,
@@ -614,7 +717,11 @@ fn copy_new(
     }
     // A thread of its own, so that this one can say how far it is.
     let copied = std::thread::scope(|scope| {
-        let copy = scope.spawn(|| copy_tree(from, &own, copying));
+        let copy = scope.spawn(|| {
+            let before = census(from, copying)?;
+            copy_all(from, &own, &before, copying)?;
+            Ok(before)
+        });
         let mut last = Instant::now();
         while !copy.is_finished() {
             std::thread::sleep(Duration::from_millis(2));
@@ -625,61 +732,163 @@ fn copy_new(
         }
         copy.join().unwrap_or_else(|_| Err(io::Error::other("the copy broke off")))
     });
-    let placed = copied.and_then(|()| {
-        // One that is still being written to would make a copy of two halves.
-        let now = fs::symlink_metadata(exact(from)).map(|d| stamp(&d))?;
-        if now != ready.stamp {
-            return Err(io::Error::other("it changed while it was copied"));
+    step(Step::Copied(copying.copied.load(Ordering::Relaxed)));
+    let placed = copied.and_then(|before| {
+        // Work saved meanwhile would be missing from the copy, however deep it is.
+        if census(from, copying)? != before {
+            return Err(io::Error::other("something in it changed while it was copied"));
         }
-        place(&own, into, name, folder, keep_both)
+        finish_folders(from, &own, &before)?;
+        let to = place(&own, into, name, folder, keep_both)?;
+        sync_folder(into);
+        Ok(to)
     });
-    placed.map_err(|e| {
-        let own = exact(&own);
-        let removed = match fs::symlink_metadata(&own) {
-            Ok(d) if d.is_dir() => fs::remove_dir_all(&own),
-            Ok(_) => fs::remove_file(&own),
-            Err(_) => Ok(()),
-        };
-        let left = match removed {
-            Ok(()) => String::new(),
-            Err(_) => format!(". An unfinished copy is left in {}", own.display()),
-        };
-        format!("{}{left}", worded(&e))
+    placed.map_err(|e| match remove_own(&own) {
+        Ok(()) => worded(&e),
+        Err(_) => format!("{}. An unfinished copy is left in {}", worded(&e), own.display()),
     })
 }
 
-fn copy_tree(from: &Path, to: &Path, copying: &Copying) -> io::Result<()> {
-    copying.stopped()?;
-    let from = &exact(from);
-    let details = fs::symlink_metadata(from)?;
-    let named = |e: io::Error| {
-        let name = from.file_name().unwrap_or_default().to_string_lossy();
-        io::Error::new(e.kind(), format!("{name}: {e}"))
-    };
-    if details.is_symlink() {
-        return copy_link(from, to).map_err(named);
-    }
-    if details.is_dir() {
-        fs::create_dir(exact(to))?;
-        for entry in fs::read_dir(from).map_err(named)? {
-            let entry = entry?;
-            copy_tree(&entry.path(), &to.join(entry.file_name()), copying)?;
+fn remove_own(own: &Path) -> io::Result<()> {
+    let own = &exact(own);
+    match fs::symlink_metadata(own) {
+        Ok(details) if details.is_dir() => {
+            // A copy of a read-only folder would not let go of what is in it.
+            #[cfg(unix)]
+            open_up(own)?;
+            fs::remove_dir_all(own)
         }
-        #[cfg(unix)]
-        fs::set_permissions(to, details.permissions())?;
-        return Ok(());
+        Ok(_) => fs::remove_file(own),
+        Err(_) => Ok(()),
     }
-    if !details.is_file() {
-        return Err(named(io::Error::other("it is not a file, a folder or a link")));
-    }
-    if online_only(from) {
-        return Err(named(io::Error::other("it is kept online only, and is not downloaded")));
-    }
-    copy_file(from, &exact(to), &details, copying).map_err(named)?;
-    if fs::symlink_metadata(exact(to))?.len() != details.len() {
-        return Err(named(io::Error::other("the copy is not as long as the original")));
+}
+
+#[cfg(unix)]
+fn open_up(folder: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            open_up(&entry.path())?;
+        }
     }
     Ok(())
+}
+
+/// Copies what the census lists and nothing else, so that a copy can never run
+/// into itself. Folders come before what is in them.
+fn copy_all(from: &Path, own: &Path, seen: &Census, copying: &Copying) -> io::Result<()> {
+    for below in seen.keys() {
+        copying.stopped()?;
+        let path = exact(&inside(from, below));
+        copy_one(&path, &exact(&inside(own, below)), copying).map_err(|e| named(&path, e))?;
+    }
+    Ok(())
+}
+
+fn copy_one(from: &Path, to: &Path, copying: &Copying) -> io::Result<()> {
+    let details = fs::symlink_metadata(from)?;
+    if details.is_symlink() {
+        return copy_link(from, to);
+    }
+    if details.is_dir() {
+        return private_folder(to);
+    }
+    if !details.is_file() {
+        return Err(io::Error::other("it is not a file, a folder or a link"));
+    }
+    if online_only(from) {
+        return Err(io::Error::other("it is kept online only, and is not downloaded"));
+    }
+    copy_file(from, to, &details, copying)?;
+    (copying.settle)(to)?;
+    if fs::symlink_metadata(to)?.len() != details.len() {
+        return Err(io::Error::other("the copy is not as long as the original"));
+    }
+    Ok(())
+}
+
+/// Nobody else looks in before it has the permissions of the original.
+#[cfg(unix)]
+fn private_folder(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+#[cfg(not(unix))]
+fn private_folder(path: &Path) -> io::Result<()> {
+    fs::create_dir(path)
+}
+
+/// Gives copied folders the permissions and dates of the originals, from the
+/// inside out, as a read-only one takes nothing more.
+#[cfg(unix)]
+fn finish_folders(from: &Path, own: &Path, seen: &Census) -> io::Result<()> {
+    for (below, _) in seen.iter().rev().filter(|(_, seen)| seen.stamp.folder) {
+        let details = fs::symlink_metadata(inside(from, below))?;
+        let copy = inside(own, below);
+        sync_folder(&copy);
+        if let (Ok(folder), Ok(modified)) = (fs::File::open(&copy), details.modified()) {
+            drop(folder.set_modified(modified));
+        }
+        // Some network drives refuse, and the contents are what counts.
+        drop(fs::set_permissions(&copy, details.permissions()));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn finish_folders(_: &Path, _: &Path, _: &Census) -> io::Result<()> {
+    Ok(())
+}
+
+/// Asks for the names in a folder to be written too, where that is possible.
+fn sync_folder(folder: &Path) {
+    if cfg!(unix)
+        && let Ok(folder) = fs::File::open(folder)
+    {
+        drop(folder.sync_all());
+    }
+}
+
+/// Waits for the drive. A full share or a drive that was pulled out shows here,
+/// and nowhere else.
+#[cfg(target_os = "linux")]
+fn on_the_drive(copy: &Path) -> io::Result<()> {
+    fs::File::open(copy)?.sync_all()
+}
+
+#[cfg(target_os = "macos")]
+fn on_the_drive(copy: &Path) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let copy = fs::File::open(copy)?;
+    if copy.sync_all().is_ok() {
+        return Ok(());
+    }
+    // Not every network drive knows the thorough way.
+    // SAFETY: the file is open until the call is over.
+    match unsafe { libc::fsync(copy.as_raw_fd()) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Windows flushes only what may be written to.
+#[cfg(windows)]
+#[allow(clippy::permissions_set_readonly_false)]
+fn on_the_drive(copy: &Path) -> io::Result<()> {
+    let given = fs::symlink_metadata(copy)?.permissions();
+    if given.readonly() {
+        let mut open = given.clone();
+        open.set_readonly(false);
+        fs::set_permissions(copy, open)?;
+    }
+    let synced = fs::OpenOptions::new().write(true).open(copy).and_then(|copy| copy.sync_all());
+    if given.readonly() {
+        fs::set_permissions(copy, given)?;
+    }
+    synced
 }
 
 #[cfg(unix)]
@@ -695,9 +904,13 @@ fn copy_link(_: &Path, _: &Path) -> io::Result<()> {
 /// Contents, permissions and date.
 #[cfg(target_os = "linux")]
 fn copy_file(from: &Path, to: &Path, details: &Metadata, copying: &Copying) -> io::Result<()> {
-    use std::io::{Read, Write};
+    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let mut source = fs::File::open(from)?;
-    let mut copy = fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    // Nobody else reads it before it has the permissions of the original.
+    let mut copy = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(to)?;
+    let holes = details.blocks() * 512 < details.len();
+    let mut length = 0;
     let mut block = vec![0; 1 << 20];
     loop {
         copying.stopped()?;
@@ -705,8 +918,16 @@ fn copy_file(from: &Path, to: &Path, details: &Metadata, copying: &Copying) -> i
         if read == 0 {
             break;
         }
-        copy.write_all(&block[..read])?;
+        length += read as u64;
+        if holes && block[..read].iter().all(|&b| b == 0) {
+            copy.seek(SeekFrom::Current(read as i64))?;
+        } else {
+            copy.write_all(&block[..read])?;
+        }
         copying.copied.fetch_add(read as u64, Ordering::Relaxed);
+    }
+    if holes {
+        copy.set_len(length)?;
     }
     // Some network drives refuse one or both, and the contents are what counts.
     drop(copy.set_permissions(details.permissions()));
@@ -793,6 +1014,31 @@ mod tests {
         assert_eq!(name("Take 1.5", true), "Take 1.5 (2)");
         assert_eq!(name(".hidden", false), ".hidden (2)");
         assert_eq!(numbered("a.mov".as_ref(), false, 1), "a.mov");
+    }
+
+    /// As when a network share is full, which shows only once the drive is asked.
+    #[test]
+    fn a_copy_that_did_not_reach_the_drive_is_no_copy() {
+        struct NoBin;
+        impl Bin for NoBin {
+            fn take(&self, path: &Path) -> Result<Binned, String> {
+                panic!("{} was to be binned", path.display());
+            }
+        }
+        let keep = tempfile::tempdir().unwrap();
+        let (from, into) = (keep.path().join("a.mov"), keep.path().join("into"));
+        fs::write(&from, "made up").unwrap();
+        fs::create_dir(&into).unwrap();
+        let item = Item { path: from.clone(), folder: false, bytes: None };
+        let care = Care::with(Volumes::current().unwrap(), Vec::new());
+        let checked = check(Change::Copy(into.clone()), vec![item], &care);
+        let cancel = AtomicBool::new(false);
+        let full = |_: &Path| Err(io::ErrorKind::StorageFull.into());
+        let copying = Copying { settle: full, ..Copying::new(&cancel) };
+        let (ready, change) = (&checked.ready[0], &checked.change);
+        let done = one(ready, change, false, &care, &NoBin, &copying, &mut |_| {});
+        assert!(done.is_err(), "{done:?}");
+        assert!(from.exists() && fs::read_dir(&into).unwrap().next().is_none());
     }
 
     /// The way round for drives that cannot rename without replacing.

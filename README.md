@@ -131,11 +131,14 @@ Each one first shows what it would do, with every path, and waits for a yes. The
   tick that.
 - **Nothing is deleted for good.** drabscan has no such command. A drive without a Recycle Bin or
   Trash refuses, and the file stays. For something too big for its Recycle Bin, Windows itself asks
-  whether to delete it for good: say no to keep it.
+  whether to delete it for good: say no to keep it. If you say yes, drabscan says so and logs it.
 - **On a network drive nothing is deleted**, since there may be no Recycle Bin there. Renaming,
   copying and moving work, and drabscan says so first, as others may be using the files.
 - **A move to another drive** copies each item and then puts the original in the Recycle Bin, so its
   room is free once you empty that. An original on a network drive stays where it is.
+- **A copy counts only when it is whole.** drabscan waits until each file is on the drive, and then
+  looks once more at everything it copied from. If any of it changed meanwhile, the copy is removed
+  and the original stays. Making sure takes time with many small files.
 - **What changed after you were asked** is left alone. So are whole drives, system folders, your
   home folder itself and the folder with drabscan's scans.
 

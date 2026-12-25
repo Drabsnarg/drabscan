@@ -1,7 +1,9 @@
 //! Renaming, copying, moving and the Trash, only ever on throwaway files.
 
 use drabscan::volumes::{Drive, Kind, Volumes};
-use drabscan_window::changes::{Bin, Care, Change, Checked, Did, Done, Item, Step, check, run};
+use drabscan_window::changes::{
+    Bin, Binned, Care, Change, Checked, Did, Done, Item, Step, check, run,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -12,15 +14,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 struct Pretend {
     taken: Mutex<Vec<PathBuf>>,
     refuses: bool,
+    /// As when Windows was told to delete something too big for the bin.
+    for_good: bool,
 }
 
 impl Bin for Pretend {
-    fn take(&self, path: &Path) -> Result<(), String> {
+    fn take(&self, path: &Path) -> Result<Binned, String> {
         if self.refuses {
             return Err("this drive has no bin".into());
         }
         self.taken.lock().unwrap().push(path.into());
-        Ok(())
+        Ok(if self.for_good { Binned::ForGood } else { Binned::InBin })
     }
 }
 
@@ -327,10 +331,132 @@ fn stopping_leaves_no_half_copy_and_does_not_start_the_rest() {
     assert_eq!(p.names("to"), ["a.mov"]);
 }
 
+/// Copies `from`, and lets `meddle` loose once all of it has been read.
+fn meddled(p: &Place, change: Change, meddle: impl Fn(&Place)) -> Vec<Done> {
+    let checked = p.check(change, &["from"]);
+    let cancel = AtomicBool::new(false);
+    let mut step = |step: Step| {
+        if matches!(step, Step::Copied(_)) {
+            meddle(p);
+        }
+    };
+    run(&checked, false, &p.care, &p.bin, &cancel, &mut step)
+}
+
+#[test]
+fn work_saved_during_a_copy_is_never_missed() {
+    type Meddle = fn(&Place);
+    let edits: [(&str, Meddle); 4] = [
+        ("an edit", |p| fs::write(p.at("from/deep/c.txt"), "newer work").unwrap()),
+        ("a new file", |p| fs::write(p.at("from/deep/new.txt"), "newer work").unwrap()),
+        ("a file less", |p| drop(fs::remove_file(p.at("from/deep/c.txt")))),
+        ("a folder less", |p| drop(fs::remove_dir_all(p.at("from/deep")))),
+    ];
+    for (what, meddle) in edits {
+        let p = Place::new();
+        let done = meddled(&p, Change::Copy(p.at("to")), meddle);
+        assert!(done[0].result.is_err(), "{what}: {done:?}");
+        assert!(p.names("to").is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn each_result_is_told_as_it_happens() {
+    let p = Place::new();
+    let checked = p.check(Change::Trash, &["from/a.mov", "from/b.mov"]);
+    let cancel = AtomicBool::new(false);
+    let mut heard = Vec::new();
+    let mut step = |step: Step| match step {
+        Step::Started(at, _) => heard.push(format!("start {at}")),
+        Step::Ended(done) => heard.push(format!("end {}", done.result.is_ok())),
+        Step::Copied(_) => {}
+    };
+    run(&checked, false, &p.care, &p.bin, &cancel, &mut step);
+    assert_eq!(heard, ["start 0", "end true", "start 1", "end true"]);
+}
+
+#[test]
+fn what_windows_deleted_for_good_is_not_said_to_be_in_the_bin() {
+    let mut p = Place::new();
+    p.bin.for_good = true;
+    let done = p.change(Change::Trash, &["from/a.mov"]);
+    assert_eq!(done[0].result, Ok(Did::DeletedForGood));
+}
+
+/// Two files whose names differ in case alone, where the disk can hold both.
+#[test]
+fn another_file_that_differs_only_in_case_is_not_replaced() {
+    let p = Place::new();
+    let strict = p.at("strict");
+    fs::create_dir(&strict).unwrap();
+    #[cfg(windows)]
+    {
+        let mut ask = std::process::Command::new("fsutil");
+        ask.args(["file", "setCaseSensitiveInfo"]).arg(&strict).arg("enable");
+        let answer = ask.output().unwrap();
+        println!("fsutil: {}", String::from_utf8_lossy(&answer.stdout));
+    }
+    fs::write(strict.join("a.mov"), "lower").unwrap();
+    // Taken when asked, and taken only afterwards.
+    let before = p.check(renamed("A.mov"), &["strict/a.mov"]);
+    fs::write(strict.join("A.mov"), "upper").unwrap();
+    if fs::read_to_string(strict.join("a.mov")).unwrap() != "lower" {
+        // GitHub's Windows can, and there the test has to count.
+        let must = cfg!(windows) && std::env::var_os("GITHUB_ACTIONS").is_some();
+        assert!(!must, "the folder does not tell case apart");
+        return;
+    }
+    assert!(p.check(renamed("A.mov"), &["strict/a.mov"]).ready.is_empty());
+    assert!(p.run(&before, false)[0].result.is_err());
+    let read = |name: &str| fs::read_to_string(strict.join(name)).unwrap();
+    assert_eq!((read("a.mov"), read("A.mov")), ("lower".into(), "upper".into()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_only_folder_is_copied_and_cleaned_up() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &Path, mode| fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
+    let p = Place::new();
+    mode(&p.at("from/deep"), 0o555);
+    // It fails after everything was copied, so all of the copy has to go.
+    let edit = |p: &Place| fs::write(p.at("from/deep/c.txt"), "newer work").unwrap();
+    let done = meddled(&p, Change::Copy(p.at("to")), edit);
+    assert!(done[0].result.is_err() && p.names("to").is_empty(), "{done:?}");
+    let done = p.change(Change::Copy(p.at("to")), &["from"]);
+    assert!(done[0].result.is_ok(), "{done:?}");
+    let copied = fs::metadata(p.at("to/from/deep")).unwrap();
+    assert_eq!(copied.permissions().mode() & 0o777, 0o555);
+    let original = fs::metadata(p.at("from/deep")).unwrap();
+    assert_eq!(copied.modified().unwrap(), original.modified().unwrap());
+    for folder in ["from/deep", "to/from/deep"] {
+        mode(&p.at(folder), 0o755);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_with_holes_stays_small() {
+    use std::io::{Seek, SeekFrom, Write};
+    use std::os::unix::fs::MetadataExt;
+    let p = Place::new();
+    let mut file = fs::File::create(p.at("from/holes.img")).unwrap();
+    file.seek(SeekFrom::Start(20_000_000)).unwrap();
+    file.write_all(b"end").unwrap();
+    file.set_len(40_000_000).unwrap();
+    drop(file);
+    p.change(Change::Copy(p.at("to")), &["from/holes.img"]);
+    let copy = fs::metadata(p.at("to/holes.img")).unwrap();
+    assert_eq!(copy.len(), 40_000_000);
+    assert!(copy.blocks() * 512 < 5_000_000, "{}", copy.blocks());
+    assert!(fs::read(p.at("to/holes.img")).unwrap() == fs::read(p.at("from/holes.img")).unwrap());
+}
+
 /// Needs a second real drive, which Linux always has in /dev/shm.
 #[cfg(target_os = "linux")]
 mod another_drive {
     use super::*;
+    use drabscan_window::changes::Original;
 
     fn there() -> Option<tempfile::TempDir> {
         use std::os::unix::fs::MetadataExt;
@@ -347,9 +473,20 @@ mod another_drive {
         assert!(checked.notes.iter().any(|n| n.contains("another drive")), "{:?}", checked.notes);
         let done = p.run(&checked, false);
         let to = there.path().join("a.mov");
-        assert_eq!(done[0].result, Ok(Did::MovedByCopy(to.clone(), None)));
+        assert_eq!(done[0].result, Ok(Did::MovedByCopy(to.clone(), Original::InBin)));
         assert_eq!(fs::read_to_string(to).unwrap(), "first");
         assert_eq!(*p.bin.taken.lock().unwrap(), [p.at("from/a.mov"), p.at("from/deep")]);
+    }
+
+    #[test]
+    fn newer_work_is_never_binned_with_the_original() {
+        let (p, Some(there)) = (Place::new(), there()) else { return };
+        let edit = |p: &Place| fs::write(p.at("from/deep/c.txt"), "newer work").unwrap();
+        let done = meddled(&p, Change::Move(there.path().into()), edit);
+        assert!(done[0].result.is_err(), "{done:?}");
+        assert_eq!(p.read("from/deep/c.txt"), "newer work");
+        assert!(p.bin.taken.lock().unwrap().is_empty());
+        assert_eq!(fs::read_dir(there.path()).unwrap().count(), 0);
     }
 
     #[test]
@@ -358,7 +495,7 @@ mod another_drive {
         p.bin.refuses = true;
         let done = p.change(Change::Move(there.path().into()), &["from/a.mov"]);
         assert!(
-            matches!(&done[0].result, Ok(Did::MovedByCopy(_, Some(why))) if why.contains("no bin"))
+            matches!(&done[0].result, Ok(Did::MovedByCopy(_, Original::Stays(why))) if why.contains("no bin"))
         );
         assert_eq!(p.read("from/a.mov"), "first");
     }
@@ -368,7 +505,7 @@ mod another_drive {
         let (p, Some(there)) = (Place::new(), there()) else { return };
         fs::write(p.at("nas/show.mov"), "shared").unwrap();
         let done = p.change(Change::Move(there.path().into()), &["nas/show.mov"]);
-        assert!(matches!(&done[0].result, Ok(Did::MovedByCopy(_, Some(_)))), "{done:?}");
+        assert!(matches!(&done[0].result, Ok(Did::MovedByCopy(_, Original::Stays(_)))), "{done:?}");
         assert_eq!(p.read("nas/show.mov"), "shared");
         assert!(p.bin.taken.lock().unwrap().is_empty());
     }
