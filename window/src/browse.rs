@@ -5,6 +5,7 @@ use crate::app::{Action, App, Choice, Pick, menu, shorten};
 use crate::art::{Art, Want};
 use crate::changesview::{Changing, Wish, offers};
 use crate::open;
+use crate::player;
 use crate::saved::{DENSITIES, Density, SHAPES, Shape};
 use crate::theme::{self, CARD, CREAM, DIM, FOAM, LAMP, LINE, MURK};
 use drabscan::clock as when;
@@ -254,6 +255,10 @@ fn answer(response: Response, told: &Told, chosen: &Chosen, actions: &mut Vec<Ac
     let tip = format!("{}\n{}", told.name, told.folder);
     let response = response.on_hover_text(tip);
     response.context_menu(|ui| {
+        if player::plays(told.hit) && ui.button("Play").clicked() {
+            actions.push(Action::Play(told.hit.path.clone()));
+            ui.close();
+        }
         menu(ui, &told.name, &place, true, actions);
         ui.separator();
         let many = if among { chosen.marked.len() } else { 1 };
@@ -656,6 +661,9 @@ impl App {
                 }
                 if ui.button("Copy path").clicked() {
                     actions.push(Action::Copy(printable(&hit.path)));
+                }
+                if player::plays(hit) && ui.button("Play").clicked() {
+                    actions.push(Action::Play(hit.path.clone()));
                 }
             });
             if !read && far(&told, &networks) && !told.is_folder() {

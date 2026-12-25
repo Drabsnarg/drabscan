@@ -6,6 +6,7 @@ use crate::art::Art;
 use crate::browse::search_box;
 use crate::changes::Bin;
 use crate::changesview::{Changing, Wish};
+use crate::player::Player;
 use crate::ring::{self, Geometry, LEVELS};
 use crate::saved::{self, KINDS, Looks, Narrow, Saved};
 use crate::theme::{self, CREAM as PAPER, DIM, FOAM, PANEL, SHOAL};
@@ -138,6 +139,8 @@ pub(crate) enum Action {
     Up,
     CheckUpdates,
     ShowUpdate(Version),
+    /// Plays a film or sound file, which reads it.
+    Play(Vec<u8>),
 }
 
 /// The scan that opening the window starts by itself, of drives of this
@@ -185,6 +188,10 @@ pub struct App {
     /// The same as they were last read or saved.
     kept_looks: Looks,
     pub(crate) art: Art,
+    /// What is being played, in place of the views.
+    player: Option<Player>,
+    /// How loud, from 0 to 1.
+    volume: f32,
     /// The path of the item in the list that was clicked.
     pub(crate) chosen: Option<Vec<u8>>,
     /// Every chosen path, that one included.
@@ -282,6 +289,8 @@ impl App {
             looks,
             kept_looks: looks,
             art,
+            player: None,
+            volume: 1.0,
             chosen: None,
             marked: BTreeSet::new(),
             changing: Changing::default(),
@@ -394,6 +403,7 @@ impl App {
     }
 
     pub fn show(&mut self, tab: Tab) {
+        self.player = None;
         self.tab = tab;
         if matches!(self.view, View::Folders | View::Apps) {
             self.view = View::Split;
@@ -405,6 +415,7 @@ impl App {
     }
 
     pub fn set_view(&mut self, view: View) {
+        self.player = None;
         self.view = view;
         if view == View::Apps && self.apps.list.is_none() {
             self.read_apps();
@@ -1479,6 +1490,9 @@ impl App {
             Action::Uninstall => self.uninstall(),
             Action::Choose(path, choice) => self.choose(path, choice),
             Action::Change(wish) => self.wish(wish),
+            Action::Play(path) => {
+                self.player = Some(Player::open(ctx.clone(), &path));
+            }
             Action::Order(order) => {
                 self.order = order;
                 self.search();
@@ -1496,16 +1510,28 @@ impl eframe::App for App {
         self.receive();
         self.art.receive(ui.ctx());
         let mut actions = Vec::new();
-        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+        let playing = self.player.is_some();
+        if !playing && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
             self.show(Tab::Find);
             self.to_search = true;
         }
         let list = matches!(self.view, View::Files | View::Split) && self.tab == Tab::Find;
-        if list && !self.changing.asking() {
+        if list && !playing && !self.changing.asking() {
             self.keys(ui, &mut actions);
         }
         egui::Panel::top("header").show(ui, |ui| self.header(ui, &mut actions));
         egui::Panel::bottom("footer").show(ui, |ui| self.footer(ui, &mut actions));
+        if let Some(player) = &mut self.player {
+            let stay =
+                egui::CentralPanel::default().show(ui, |ui| player.ui(ui, &mut self.volume)).inner;
+            if !stay {
+                self.player = None;
+            }
+            for action in actions {
+                self.act(ui.ctx(), action);
+            }
+            return;
+        }
         if self.drives_open && self.view != View::Apps {
             egui::Panel::left("drives")
                 .default_size(220.0)
