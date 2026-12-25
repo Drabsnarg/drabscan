@@ -420,11 +420,19 @@ fn a_chosen_video_shows_what_it_says_about_itself() {
     assert!(window.query_by_label("10-bit 4:2:2").is_none());
     window.get_all_by_label_contains("a.mov").next().unwrap().click();
     // It is read on a thread of its own.
-    let start = Instant::now();
+    let button = |window: &Harness<'static, App>| {
+        window.query_by_label("Show in folder").map(|button| button.rect())
+    };
+    let (start, mut before) = (Instant::now(), Vec::new());
     while window.query_by_label("10-bit 4:2:2").is_none() {
         assert!(start.elapsed() < Duration::from_secs(20), "no details came");
-        std::thread::sleep(Duration::from_millis(5));
         window.step();
+        before.extend(button(&window));
     }
     window.get_by_label("64 × 64, 25 fps, progressive");
+    // Whoever is about to press a button must not have it move away. The list
+    // over the buttons takes a few frames to find its own width.
+    if before.len() > 5 {
+        assert_eq!(Some(before[before.len() - 2]), button(&window));
+    }
 }

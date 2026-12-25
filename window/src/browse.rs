@@ -568,10 +568,6 @@ impl App {
             }
             facts.push(("Length", crate::work::less_room(hit).unwrap_or_default()));
             facts.push(("Modified", when::file(hit.modified)));
-            // The details below say more about the codec.
-            if details.is_none() {
-                facts.push(("Codec", hit.codec.clone()));
-            }
             facts.push(("In folder", told.folder.clone()));
             grid_of(ui, "facts", &facts);
             ui.horizontal_wrapped(|ui| {
@@ -589,7 +585,10 @@ impl App {
                     actions.push(Action::Play(hit.path.clone()));
                 }
             });
-            if let Some(details) = details {
+            // Under the buttons, which would move away from a click if this came
+            // above them. Until it is read, the codec is what the scan found.
+            let details = details.unwrap_or_else(|| vec![("Codec", hit.codec.clone())]);
+            if details.iter().any(|line| !line.1.is_empty()) {
                 ui.separator();
                 grid_of(ui, "details", &details);
             }
