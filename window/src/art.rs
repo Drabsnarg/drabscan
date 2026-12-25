@@ -587,13 +587,18 @@ mod tests {
     #[test]
     fn quick_look_draws_a_video_or_says_no() {
         let sample = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/h264.mp4");
+        // Written past the test's own capture, so that a run says which it was.
+        use std::io::Write;
+        let mut say = std::io::stderr();
         match system::picture(std::path::Path::new(sample), 144) {
             Some(pixels) => {
-                println!("drawn at {} x {}", pixels.width, pixels.height);
+                let _ = writeln!(say, "Quick Look drew {} x {}", pixels.width, pixels.height);
                 assert!(pixels.width <= 144 && pixels.height <= 144);
                 drawn(Some(pixels));
             }
-            None => println!("Quick Look drew nothing here"),
+            None => {
+                let _ = writeln!(say, "Quick Look drew nothing here");
+            }
         }
         assert!(system::picture(std::path::Path::new("/nowhere/a.mov"), 144).is_none());
     }
