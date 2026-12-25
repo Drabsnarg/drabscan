@@ -50,7 +50,8 @@ impl Place {
     }
 
     fn at(&self, path: &str) -> PathBuf {
-        self.top.join(path)
+        // Step by step, so that Windows gets its own separators.
+        path.split('/').filter(|step| !step.is_empty()).fold(self.top.clone(), |p, s| p.join(s))
     }
 
     fn check(&self, change: Change, paths: &[&str]) -> Checked {
