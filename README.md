@@ -23,9 +23,11 @@ It was built with [Claude Code](https://claude.com/claude-code).
 - **What can I archive to free 10 TB?** The projects nobody has changed for the
   longest time, until they add up.
 - **Where is that file?** Search by name, type, size, date or codec.
+- **Which files are there twice?** Those with exactly the same content, whatever their names.
 - **How full is each drive?** Free space, for the drives of this computer.
 
-Answers come from a saved scan, so they do not touch the drive again.
+Answers come from a saved scan, so they do not touch the drive again. The search for duplicates
+is the exception: it has to read the files that share their length with another.
 
 ## Get it
 
@@ -108,6 +110,7 @@ top of the window says how old the scans are.
   largest types and sums the rest, and exporting the list writes them all.
 - **Free up space** suggests which projects to move away to free the space you
   name. It moves nothing.
+- **Duplicates** lists files that are there more than once. See [below](#find-duplicates).
 - **Not scanned** lists what was not read, and what the total leaves out.
 - **Apps** lists installed apps on Windows and a Mac. Tick several and confirm,
   and on Windows each one's own uninstaller runs in turn, after you have seen what
@@ -169,6 +172,27 @@ Files kept online only are not copied or deleted. On a Mac, a copy stops only be
 
 After a change on this computer's drives, drabscan scans that folder again by itself. For a network
 drive, use its Refresh button; until then the list shows what has gone in a dim colour.
+
+### Find duplicates
+
+"Duplicates" compares the files in your scans and lists each set of copies, the one with the most
+extra space first. "Photos only" looks at pictures and camera raw files and leaves out the rest. It
+is only a list: nothing in it moves, renames or deletes a file.
+
+- **Copies are exactly the same**, byte for byte, whatever their names and dates. A photo that was
+  resized, or a film that was converted, is another file here, even if it looks the same.
+- **It reads files.** Only those that share their length with another are read, and most of them no
+  further than their start. True copies are read whole, so large ones take a while. You can stop it.
+- **A network drive is read only if you tick it** there, each time you open drabscan. Files kept
+  online only are not downloaded, and it says how many it left out.
+- Two names of one file (hard links) are not two copies, as deleting one would free nothing. Empty
+  files are left out.
+- It goes by the last scan, so scan again first if you have added files since. A file that
+  changed or went since then is named and left out.
+
+Programs, and Windows itself, keep copies on purpose, so a copy in one of their folders is best left
+alone. To see only your own files, scan only your own folders, or name one in a terminal:
+`drabscan duplicates D:\Projects`, with `--photos` for photos only.
 
 ### Play a film
 
@@ -239,6 +263,7 @@ drabscan scan D:\Projects            scan a folder, a drive or a share
 drabscan report                      space by codec, file type, project and age
 drabscan archive 10TB                what to archive to free 10 TB
 drabscan find "harbor interview"     find files and folders by name
+drabscan duplicates                  files that are there more than once
 drabscan info A001.mov               codec, size, frame rate, colour and sound of a file
 drabscan unread                      folders that could not be read
 ```
@@ -246,7 +271,7 @@ drabscan unread                      folders that could not be read
 `drabscan help scan` shows the options of a command, here of `scan`. Put `--` before a
 `-word` to search without a word.
 
-Add `--json` to `drives`, `report`, `archive`, `find`, `info` or `unread` for an answer that
+Add `--json` to `drives`, `report`, `archive`, `find`, `duplicates`, `info` or `unread` for an answer that
 other programs can read. Sizes are in bytes and times in universal time. Lists stop at `--limit`
 and say how much they left out. Network drives you never picked are only counted there and not
 named, except in `drives`.

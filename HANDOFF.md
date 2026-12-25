@@ -3,8 +3,9 @@
 ## Not released: space by file type (2026-12-25)
 
 Branch `claude/project-thread-fa5cvm`, made from `claude/drabscan-release` at fe150b6. The version
-number is unchanged. No pull request yet. Next: a review by a fresh session, then the owner's yes to a
-merge. The owner picked this from a list of ideas and asked for nothing to be merged or released
+number is unchanged. No pull request yet. A fresh session reviewed 85c480f and passed it with nothing
+that blocks a merge. After that the duplicate finder was merged into this branch, with no change to
+either beyond the number of tabs. Next: the owner's yes to a merge. The owner picked this from a list of ideas and asked for nothing to be merged or released
 without a new yes.
 
 The codec breakdown has one row for everything that is not video or sound. This adds a fourth
@@ -36,13 +37,67 @@ Worth a close look in the review:
   out for each picture. The export and `--limit 0` have all.
 
 Known: `.ts` counts as Video, also for TypeScript. Endings that a program numbers, such as `.001`, each
-get a row. The duplicate finder on its own branch touches the same tabs and `Line`, so whichever is
-merged second needs a small merge.
+get a row. The review named four small things, left as they are: the `.jpg` rule above; "Other: no file
+type" shows with 0 files when there are none; `type:folder type:video` finds nothing and gives no hint
+why; and a terminal cannot list the files of the "no file type" row.
 
 On one Linux machine, with a million made-up files, `report --by type` took 0.08 s in all and `find
 type:video` 0.3 s, no slower than `ext:mov`.
 
 Not tried: a real drive, and anything by hand.
+
+## Not released: the list of duplicates (2026-12-25)
+
+Branch `claude/project-thread-1rb4n3`, made from `claude/drabscan-release` at fe150b6. The version
+number is unchanged. A fresh session reviewed a3ef529 and passed it with nothing to change. Merged into
+`claude/drabscan-release` as pull request 7 (5ea4a7d) on 2026-12-25, after the owner's yes. No release
+was asked for.
+
+The owner asked for photo cleanup and OK'd step one only, a view that **lists** exact duplicates, and
+then asked for "duplicates of everything". It moves, renames and deletes nothing. Not approved to
+start: moving extras with a preview and undo, look-alikes, junk and screenshots. All code is new, and
+the owner's own script was not used.
+
+- **`src/duplicates.rs`** takes the files of the saved scans, keeps those that share their length with
+  another, reads the first 64 KB of each, several at once, and then the whole of those that are still
+  alike, one at a time. Equal means equal length and SHA-256 (the `sha2` library, new, MIT or
+  Apache-2.0).
+- **`drabscan duplicates [path]`**, with `--photos` for photos only, also with `--json`.
+- **"Duplicates"** in the window (`window/src/duplicatesview.rs`), with "Photos only", Stop and an
+  export. The screen shows the first 5,000 sets, and the export has all.
+
+Worth a close look in the review:
+
+- `may_read`: a file on a network drive is read only below a folder that was picked on that same drive.
+  In a terminal, naming it picks it. In the window it takes a tick and then the button. The drives are
+  asked about again before each file. The answer for a folder is kept while files of that folder follow
+  each other and no drive changes. `scripts/check-network-linux.sh` checks it with real sshfs shares.
+- `Reader::read`: that files are opened only for reading, that a link is not followed, and that a file
+  kept online only is not opened.
+- `id` on Windows, the only new unsafe code. It tells hard links apart from copies.
+
+On one Linux machine, 100,000 made-up small files took 0.3 s, and two equal files of 4 GB 5.5 s, all
+of it still in memory. No real disk or share has been timed.
+
+Known limits:
+
+- One share scanned under two addresses can show each file as a copy of itself, as the two cannot
+  always be told to be one. This only makes the list wrong now, but **a later step that moves extras has
+  to rule it out first**.
+- A scan of a whole drive lists the copies that the system and programs keep on purpose. The window and
+  the README say to leave those alone. **A later step that moves extras must not offer them.**
+- A Mac's copies that share their contents on the disk are listed, though deleting one frees little.
+
+The review named two things to tighten **before a later step moves files**:
+
+- `Reader::read` looks for a link and then opens by name. Opening without following links and checking
+  the opened file closes the gap between the two.
+- Two files count as names of one file when their number, length and first 64 KB match. A server that
+  repeats numbers could hide a real copy that way. Asking for a link count above 1 as well rules it out.
+
+Not tried: a real drive or photo library, a real network share on Windows or a Mac, a real online-only
+file, and anything by hand. The engine's Windows and Mac parts were linted from Linux. GitHub's machines
+run the tests.
 
 ## Not released: codec details and preview (2026-12-24)
 

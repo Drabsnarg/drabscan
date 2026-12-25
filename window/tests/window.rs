@@ -341,6 +341,13 @@ fn picture() {
             window.get_by_label("Advanced").click();
         }
         "drives" => window.get_by_label("Drives").click(),
+        "duplicates" => {
+            window.state_mut().show(Tab::Duplicates);
+            window.run_steps(2);
+            window.get_by_label("Find duplicates").click();
+            window.run_steps(2);
+            settle(&mut window);
+        }
         "archive" => window.state_mut().show(Tab::Archive),
         "scanning" => {
             let folder = std::env::var_os("DRABSCAN_SHOT_SCAN").expect("set DRABSCAN_SHOT_SCAN");
