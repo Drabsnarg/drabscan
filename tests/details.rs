@@ -121,6 +121,35 @@ fn hostile_numbers_are_harmless() {
     });
 }
 
+/// A box may give its size in eight more bytes, and those can lie past the end of
+/// the box around it.
+#[test]
+fn a_long_box_header_past_its_parent_is_harmless() {
+    let long = |kind: &[u8; 4]| [&[0, 0, 0, 1], &kind[..], &[0, 0, 0, 0, 0, 0, 0, 16]].concat();
+    let boxed = |kind: &[u8; 4], body: &[u8]| {
+        [&(body.len() as u32 + 8).to_be_bytes()[..], kind, body].concat()
+    };
+    // Each time only the first eight bytes of the inner box fit.
+    for (inner, before) in [(b"avc1", 8), (b"avcC", 8 + 8 + 78), (b"stts", 0)] {
+        let cut = &long(inner)[..8];
+        let entry = |more: &[u8]| boxed(b"avc1", &[&[0; 78], more].concat());
+        let stsd = match before {
+            8 => boxed(b"stsd", &[&[0; 8], cut].concat()),
+            0 => boxed(b"stsd", &[&[0; 8][..], &entry(&[])].concat()),
+            _ => boxed(b"stsd", &[&[0; 8][..], &entry(cut)].concat()),
+        };
+        let table = if before == 0 { [&stsd, cut].concat() } else { stsd };
+        let hdlr = boxed(b"hdlr", &[&[0; 8][..], b"vide", &[0; 12]].concat());
+        let mdhd = boxed(b"mdhd", &[0; 24]);
+        let minf = boxed(b"minf", &boxed(b"stbl", &table));
+        let trak = boxed(b"trak", &boxed(b"mdia", &[hdlr, mdhd, minf].concat()));
+        let mut movie = [boxed(b"ftyp", b"qt  "), boxed(b"moov", &trak)].concat();
+        movie.extend([0, 0, 0, 0, 0, 0, 0, 16].repeat(8));
+        let _ = details(&mut Source::from_bytes(&movie));
+        let _ = drabscan::media::probe(&mut Source::from_bytes(&movie));
+    }
+}
+
 /// A list of boxes that hold nothing, as many as fit, is the slowest file to read.
 #[test]
 fn a_file_made_to_be_slow_is_given_up_on() {

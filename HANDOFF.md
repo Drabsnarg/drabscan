@@ -17,8 +17,8 @@ were there already. New:
 - **The preview** lists the same lines, and has a picture on more systems: Quick Look on a Mac (thumbnails
   in the list too), and otherwise one frame from FFmpeg where the person has installed it
   (`window/src/still.rs`). FFmpeg is not bundled: it would add far more than drabscan's own size, and
-  its licence is LGPL or GPL. `window/src/ffmpeg.rs` is the same file as on the player's branch, taken
-  unchanged from its commit 63cc1f7.
+  its licence is LGPL or GPL. `window/src/ffmpeg.rs` is shared with the player's branch and has to stay
+  the same on both.
 
 Worth a close look in the review:
 
@@ -29,6 +29,12 @@ Worth a close look in the review:
 - The Quick Look block in `art.rs`. It was linted for `x86_64-apple-darwin` from Linux.
 - Damaged files: 2.1 million altered samples gave no panic, and the slowest took under 1 ms. That was a
   one-time run in release mode with overflow checks; a shorter version is in `tests/details.rs`.
+
+A fresh session reviewed e3dcbf6 and passed it with small fixes advised. Fixed since, and not reviewed:
+a long box header past the end of its parent wrapped a number (harmless in a release build), a stuck
+FFmpeg was waited for twice, and a link to an FFmpeg on a share was followed. It also found that the
+file operations branch lets a share file be read that was only reached by the keys; that has to be fixed
+there before the two are merged. After that merge, `online_only` is in `art.rs` twice.
 
 Not tried: a real camera file of any make, anything by hand on Windows or a Mac, and FFmpeg on a real
 share. The samples come from FFmpeg's encoders. On 53 of them, 331 values were compared with ffprobe. All agree,

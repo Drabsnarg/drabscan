@@ -10,7 +10,7 @@ use std::io::Read;
 use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc::channel;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Longer than a large frame on a slow share takes.
 const PATIENCE: Duration = Duration::from_secs(15);
@@ -33,10 +33,21 @@ pub fn still(path: &Path, side: u32) -> Result<Pixels, No> {
     let tools = Ffmpeg::find().ok_or(No::Ffmpeg)?;
     // The very first frame is often black or a slate.
     let at = about.seconds.map_or(0.0, |s| (s / 10.0).min(60.0));
-    frame(&tools, path, at, side, PATIENCE)
-        // A cut-off file can be shorter than it says.
-        .or_else(|| (at > 0.0).then(|| frame(&tools, path, 0.0, side, PATIENCE)).flatten())
-        .ok_or(No::Picture)
+    first(at, PATIENCE, |at, patience| frame(&tools, path, at, side, patience)).ok_or(No::Picture)
+}
+
+/// The frame at `at`, or the very first one of a file that is shorter than it
+/// says, all within `patience`.
+fn first(
+    at: f64,
+    patience: Duration,
+    take: impl Fn(f64, Duration) -> Option<Pixels>,
+) -> Option<Pixels> {
+    let start = Instant::now();
+    take(at, patience).or_else(|| {
+        let left = patience.checked_sub(start.elapsed()).filter(|left| !left.is_zero())?;
+        (at > 0.0).then(|| take(0.0, left)).flatten()
+    })
 }
 
 fn question(tools: &Ffmpeg, path: &Path, at: f64, side: u32) -> Command {
@@ -123,11 +134,31 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_program_that_hangs_is_stopped() {
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         let mut command = Command::new("sleep");
         command.arg("30").stdout(std::process::Stdio::piped());
         assert_eq!(answer(command, 10, Duration::from_millis(100)), None);
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    /// Every other preview waits for this one, so both tries share one limit.
+    #[test]
+    fn a_stuck_ffmpeg_is_not_asked_twice() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let patience = Duration::from_millis(50);
+        let try_with = |takes: Duration| {
+            asked.borrow_mut().clear();
+            let nothing = first(1.0, patience, |at, _| {
+                asked.borrow_mut().push(at);
+                std::thread::sleep(takes);
+                None
+            });
+            assert!(nothing.is_none());
+            asked.borrow().clone()
+        };
+        assert_eq!(try_with(patience), [1.0]);
+        // One that gives up at once is asked for the start of the file.
+        assert_eq!(try_with(Duration::ZERO), [1.0, 0.0]);
     }
 
     #[test]

@@ -128,7 +128,7 @@ sound tracks of `.mpg` and `.vob` files are not listed.
 The picture comes from Windows or macOS. Neither draws every professional format, and Linux
 has no common way to ask. For those, drabscan uses [FFmpeg](https://ffmpeg.org) if you have
 installed it yourself: it asks FFmpeg for one frame of the video you chose, and stops it
-after 15 seconds. FFmpeg is not part of drabscan and not needed for anything else.
+after 15 seconds. FFmpeg is not part of drabscan.
 
 ### Search
 

@@ -24,23 +24,27 @@ pub struct Ffmpeg {
 
 impl Ffmpeg {
     /// Looks through the folders the system looks for programs in. A folder on a
-    /// network drive is passed over, as nobody clicked it.
+    /// network drive is passed over, as nobody clicked it, and so is a link to one.
     pub fn find() -> Option<Ffmpeg> {
         let volumes = Volumes::current().ok()?;
         let path = std::env::var_os("PATH").unwrap_or_default();
         let folders = std::env::split_paths(&path).chain(usual_places());
-        Ffmpeg::among(folders.filter(|f| f.is_absolute() && !volumes.leads_to_network(f)))
+        Ffmpeg::among(folders.filter(|f| f.is_absolute()), |path| !volumes.leads_to_network(path))
     }
 
-    /// The first folder that has both programs.
-    fn among(folders: impl Iterator<Item = PathBuf>) -> Option<Ffmpeg> {
+    /// The first folder that has both programs, among what `near` lets be read.
+    fn among(
+        folders: impl Iterator<Item = PathBuf>,
+        near: impl Fn(&Path) -> bool,
+    ) -> Option<Ffmpeg> {
+        let fits = |program: &Path| near(program) && is_program(program);
         let end = std::env::consts::EXE_SUFFIX;
         folders
             .map(|folder| Ffmpeg {
                 ffmpeg: folder.join(format!("ffmpeg{end}")),
                 ffprobe: folder.join(format!("ffprobe{end}")),
             })
-            .find(|found| found.ffmpeg.is_file() && found.ffprobe.is_file())
+            .find(|found| fits(&found.ffmpeg) && fits(&found.ffprobe))
     }
 
     /// `ffmpeg`, reading `file` and no other. The arguments in `before` are about
@@ -59,6 +63,18 @@ impl Ffmpeg {
         reading(&mut command, file);
         command
     }
+}
+
+/// Whether the system would start this file.
+fn is_program(path: &Path) -> bool {
+    let Ok(about) = std::fs::metadata(path) else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        about.is_file() && about.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    about.is_file()
 }
 
 /// Folders that a program opened from an icon may not be told about.
@@ -105,11 +121,40 @@ mod tests {
         let (half, whole) = (keep.path().join("half"), keep.path().join("whole"));
         for (folder, program) in [(&half, "ffmpeg"), (&whole, "ffmpeg"), (&whole, "ffprobe")] {
             std::fs::create_dir_all(folder).unwrap();
-            std::fs::write(folder.join(format!("{program}{end}")), "").unwrap();
+            make(&folder.join(format!("{program}{end}")));
         }
-        let found = Ffmpeg::among([half.clone(), whole.clone()].into_iter()).unwrap();
+        let found = Ffmpeg::among([half.clone(), whole.clone()].into_iter(), |_| true).unwrap();
         assert_eq!(found.ffmpeg.parent().unwrap(), whole);
-        assert_eq!(Ffmpeg::among([half].into_iter()), None);
+        assert_eq!(Ffmpeg::among([half].into_iter(), |_| true), None);
+        // As when one of them is a link to a network drive.
+        let near = |path: &Path| !path.ends_with(format!("ffprobe{end}"));
+        assert_eq!(Ffmpeg::among([whole].into_iter(), near), None);
+    }
+
+    /// An empty file that counts as a program.
+    fn make(path: &Path) {
+        std::fs::write(path, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_started_does_not_hide_one_that_can() {
+        let keep = tempfile::tempdir().unwrap();
+        let (bad, good) = (keep.path().join("bad"), keep.path().join("good"));
+        for folder in [&bad, &good] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        for program in ["ffmpeg", "ffprobe"] {
+            std::fs::write(bad.join(program), "").unwrap();
+            make(&good.join(program));
+        }
+        let found = Ffmpeg::among([bad, good.clone()].into_iter(), |_| true).unwrap();
+        assert_eq!(found.ffmpeg.parent().unwrap(), good);
     }
 
     #[test]

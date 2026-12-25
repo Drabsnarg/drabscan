@@ -34,7 +34,7 @@ fn atom_at(src: &mut Source, at: u64, limit: u64) -> io::Result<Option<Atom>> {
         },
         n => (8, n),
     };
-    if size < header {
+    if size < header || at + header > limit {
         return Ok(None);
     }
     Ok(Some(Atom { kind, body: at + header, end: at.saturating_add(size).min(limit) }))

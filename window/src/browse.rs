@@ -585,7 +585,7 @@ impl App {
             }
             if drawing.is_some_and(|want| self.art.needs_ffmpeg(&want)) {
                 let words = "Your system cannot draw this kind of video. drabscan can, once \
-                             FFmpeg is installed.";
+                             FFmpeg is installed and drabscan is opened again.";
                 ui.label(RichText::new(words).color(DIM).small());
             }
             if !read && far(&told, &networks) && !told.is_folder() {
