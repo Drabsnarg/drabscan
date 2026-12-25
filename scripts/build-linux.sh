@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds dist/drabscan_<version>_amd64.deb for Ubuntu, Debian and their relatives,
-# with its SHA-256. Needs Rust, PowerShell 7 and dpkg-deb. The system it is built
+# with its SHA-256. Needs Rust, PowerShell 7, dpkg-deb and libasound2-dev. The system it is built
 # on sets the oldest one it runs on, so releases are built on Ubuntu 22.04.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -78,8 +78,9 @@ Version: $version
 Architecture: amd64
 Maintainer: Drabsnarg <129445700+Drabsnarg@users.noreply.github.com>
 Installed-Size: $size
-Depends: libc6 (>= $libc), libgcc-s1, libegl1, libgl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1
+Depends: libc6 (>= $libc), libgcc-s1, libasound2 | libasound2t64, libegl1, libgl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1
 Recommends: curl, xdg-desktop-portal, xdg-utils
+Suggests: ffmpeg
 Section: utils
 Priority: optional
 Homepage: https://github.com/Drabsnarg/drabscan
