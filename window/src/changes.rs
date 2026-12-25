@@ -609,18 +609,36 @@ fn rename_reserved(from: &Path, to: &Path) -> io::Result<()> {
     if fs::symlink_metadata(from)?.is_dir() {
         fs::create_dir(to)?;
         // A folder replaces only an empty one.
-        fs::rename(from, to).inspect_err(|_| drop(fs::remove_dir(to)))
+        replace_reserved(from, to, |from, to| fs::rename(from, to))
     } else if fs::hard_link(from, to).is_ok() {
         // A second name never replaces anything. Then the first one goes.
         drop_first_name(from, to, |path| fs::remove_file(path))
     } else {
         fs::OpenOptions::new().write(true).create_new(true).open(to)?;
-        fs::rename(from, to).inspect_err(|_| {
-            if fs::symlink_metadata(to).is_ok_and(|d| d.is_file() && d.len() == 0) {
-                drop(fs::remove_file(to));
-            }
-        })
+        replace_reserved(from, to, |from, to| fs::rename(from, to))
     }
+}
+
+/// Renames over the empty thing that holds the name. After an error that is
+/// taken away again, but only while the old name shows that it is still ours.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn replace_reserved(
+    from: &Path,
+    to: &Path,
+    rename: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let Err(error) = rename(from, to) else { return Ok(()) };
+    if !exists(from) {
+        // It was renamed, and only the answer went wrong.
+        return Ok(());
+    }
+    match fs::symlink_metadata(to) {
+        // Only an empty folder can be removed like this.
+        Ok(details) if details.is_dir() => drop(fs::remove_dir(to)),
+        Ok(details) if details.is_file() && details.len() == 0 => drop(fs::remove_file(to)),
+        _ => {}
+    }
+    Err(error)
 }
 
 /// Ends a rename of a file that has both names by now. The new one is never
@@ -1092,6 +1110,32 @@ mod tests {
         let error = drop_first_name(&from, &to, refused).unwrap_err();
         assert!(error.to_string().contains("both names"), "{error}");
         assert!(from.exists() && to.exists());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_rename_whose_answer_is_lost_is_not_undone() {
+        let keep = tempfile::tempdir().unwrap();
+        let at = |name: &str| keep.path().join(name);
+        // Empty ones look just like what holds the name.
+        fs::write(at("a"), "").unwrap();
+        fs::write(at("b"), "").unwrap();
+        fs::create_dir(at("a folder")).unwrap();
+        fs::create_dir(at("b folder")).unwrap();
+        let lost_answer = |from: &Path, to: &Path| {
+            fs::rename(from, to)?;
+            Err(io::Error::from_raw_os_error(libc::EIO))
+        };
+        let file = replace_reserved(&at("a"), &at("b"), lost_answer);
+        let folder = replace_reserved(&at("a folder"), &at("b folder"), lost_answer);
+        assert!(at("b").exists(), "the file is gone");
+        assert!(at("b folder").exists(), "the folder is gone");
+        assert!(file.is_ok() && folder.is_ok(), "{file:?} {folder:?}");
+        // Nothing was renamed, so the name is given back.
+        fs::write(at("a"), "made up").unwrap();
+        let refused = |_: &Path, _: &Path| Err(io::ErrorKind::PermissionDenied.into());
+        assert!(replace_reserved(&at("a"), &at("b"), refused).is_err());
+        assert!(at("a").exists() && !at("b").exists());
     }
 
     /// The way round for drives that cannot rename without replacing.

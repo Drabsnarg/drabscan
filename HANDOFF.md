@@ -42,7 +42,9 @@ The recheck of a8defdb confirmed those and found one more: on a drive that canno
 replacing, an error while the old name was removed could take both names away (`drop_first_name`, now
 with a test). It also found that errors on closing a copy were dropped on Linux, and that a Mac took any
 sync error as a reason for the weaker sync (`on_the_drive`). Both are changed, without a test, as a
-throwaway drive does not give those errors. These three places need one more short recheck.
+throwaway drive does not give those errors. A second recheck of
+1f7cf6e passed. It advised one more guard of the same kind, for a drive without hard links as well
+(`replace_reserved`), which is in with a test. Before a merge the Mac runs on GitHub have to be green.
 
 Another session found that choosing several items could leave the preview on one that was only passed
 with the arrow keys, and read it from a network drive. The preview now goes by the item that was clicked
