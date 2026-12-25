@@ -1,5 +1,44 @@
 # Handoff
 
+## Not released: codec details and preview (2026-12-24)
+
+Branch `claude/project-thread-jzo88f`, made from `claude/drabscan-release` after 1.2.0. The version
+number is unchanged. It needs a review by a fresh session, then the owner's yes, before any merge.
+The video player and the file operations are separate branches made at the same time.
+
+The owner asked for "a video codec reader and preview". Codec names, and still pictures on Windows,
+were there already. New:
+
+- **What a file says about itself** (`src/media/details.rs`, and a `details` function beside `probe` in
+  each container's file): profile, size, frame rate, scan type, bit depth, chroma, colour and HDR,
+  duration, timecode, sound tracks. Read for the chosen file only. Scans, their speed and the saved
+  layout are unchanged. `src/media/bits.rs` reads the setup data of H.264, HEVC, AV1 and MPEG-2.
+- **`drabscan info <files>`**, also with `--json`.
+- **The preview** lists the same lines, and has a picture on more systems: Quick Look on a Mac (thumbnails
+  in the list too), and otherwise one frame from FFmpeg where the person has installed it
+  (`window/src/still.rs`). FFmpeg is not bundled: it would add far more than drabscan's own size, and
+  its licence is LGPL or GPL. `window/src/ffmpeg.rs` is the same file as on the player's branch, taken
+  unchanged from its commit 63cc1f7.
+
+Worth a close look in the review:
+
+- That a network drive is still read only after a click: `fetch` in `window/src/art.rs`, for `Details` and
+  `Picture`. Its test covers both. FFmpeg is not even looked for when the file may not be read.
+- What FFmpeg is told: only the file protocol, a list of formats without playlists, a limit on the
+  picture size, 15 seconds, and a limit on how much of its answer is read.
+- The Quick Look block in `art.rs`. It was linted for `x86_64-apple-darwin` from Linux.
+- Damaged files: 2.1 million altered samples gave no panic, and the slowest took under 1 ms. That was a
+  one-time run in release mode with overflow checks; a shorter version is in `tests/details.rs`.
+
+Not tried: a real camera file of any make, anything by hand on Windows or a Mac, and FFmpeg on a real
+share. The samples come from FFmpeg's encoders. On 53 of them, 331 values were compared with ffprobe. All agree,
+but for two things: ffprobe gives no rate for most files of one frame, and the duration of a stream
+(`.ts`, `.m2ts`, `.vob`) is up to 0.1 seconds shorter here, as its last frame has a start and no end.
+
+Known limits: interlaced H.264 is not called that unless the container says so, as the header only says
+that it is possible. HEVC in a transport stream shows its codec and duration only. One file is read at a
+time, so a slow picture holds up the next preview.
+
 ## Where it stands: 1.2.0, the check for updates (2026-12-24)
 
 Branch `claude/project-thread-o4autb`, made from `claude/drabscan-release` after 1.1.0 was published.

@@ -6,6 +6,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use drabscan::index::{Index, NO_DATE, Store};
 use drabscan::job::{self, Event, Request};
 use drabscan::log::Log;
+use drabscan::media::details;
 use drabscan::report::{self, Row, Selection, Why};
 use drabscan::scan::Progress;
 use drabscan::search::Query;
@@ -102,6 +103,15 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Show what a video or sound file says about itself: size, frame rate, colour and more
+    Info {
+        /// The files to read. Naming one on a network drive is what picks it
+        #[arg(required = true, value_name = "FILE")]
+        files: Vec<PathBuf>,
+        /// Answer in JSON, for other programs
+        #[arg(long)]
+        json: bool,
+    },
     /// List every folder that could not be read
     Unread {
         /// A scanned folder, or any folder inside one [default: everything scanned]
@@ -155,6 +165,10 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli, out: &mut impl Write) -> Result<(), Failure> {
+    // Needs neither the saved scans nor the list of drives.
+    if let Command::Info { files, json } = &cli.command {
+        return if *json { answers::info(files, out) } else { info(files, out) };
+    }
     let Some(folder) = cli.data.or_else(Store::default_folder) else {
         return fail("There is no home folder to keep scans in. Choose one with --data.");
     };
@@ -216,6 +230,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<(), Failure> {
             print_hits(&chosen, &query, limit, out)?;
             print_gaps(&chosen, &volumes, path.is_some(), out)
         }
+        Command::Info { .. } => unreachable!("answered above"),
         Command::Unread { path, json } => {
             let indexes = load(&store)?;
             let chosen = select(&indexes, &volumes, path.as_deref())?;
@@ -257,6 +272,35 @@ fn drives(store: &Store, volumes: &Volumes, out: &mut impl Write) -> Result<(), 
         writeln!(out, "\nA network drive is scanned only when you name it: drabscan scan <drive>")?;
     }
     Ok(())
+}
+
+// ------------------------------------------------------------------ info
+
+fn info(files: &[PathBuf], out: &mut impl Write) -> Result<(), Failure> {
+    let mut problems = Vec::new();
+    let mut gap = "";
+    for path in files {
+        let name = printable(path.as_os_str().as_encoded_bytes());
+        let found = match details::of_file(path) {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                problems.push(format!("{name}: not a video or sound file drabscan knows"));
+                continue;
+            }
+            Err(e) => {
+                problems.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        if files.len() > 1 {
+            writeln!(out, "{gap}{name}")?;
+            gap = "\n";
+        }
+        for (name, value) in found.lines() {
+            writeln!(out, "{name:<11}{value}")?;
+        }
+    }
+    if problems.is_empty() { Ok(()) } else { fail(problems.join("\n")) }
 }
 
 // ------------------------------------------------------------------ scan

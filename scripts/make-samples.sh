@@ -52,4 +52,20 @@ one "${small[@]}" -c:v libx264 -pix_fmt yuv420p h264.flv &
 one "${small[@]}" -c:v libx264 -pix_fmt yuv420p -f vob h264.vob &
 one "${sd[@]}" -c:v dvvideo -pix_fmt yuv420p -f dv dv.dv &
 finish
+# For what a file says about itself, beyond its codec.
+clip() { ffmpeg -hide_banner -loglevel error -y -bitexact -threads 1 "$@"; }
+pattern=(-f lavfi -i testsrc=size=64x64:rate=30000/1001)
+clip "${pattern[@]}" "${tone[@]}" -frames:v 1 -c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le \
+    -c:a pcm_s24le -ac 2 -ar 48000 -metadata:s:a:0 language=eng -timecode '10:00:00;00' camera.mov &
+clip "${pattern[@]}" "${tone[@]}" "${tone[@]}" -map 0 -map 1 -map 2 -frames:v 1 -c:v prores_ks \
+    -profile:v 3 -pix_fmt yuv422p10le -c:a pcm_s24le -ar 48000 -timecode '10:00:00;00' camera.mxf &
+clip -f lavfi -i testsrc=size=64x64:rate=50 -frames:v 2 -c:v libx265 -x265-params log-level=none \
+    -pix_fmt yuv420p10le -color_primaries bt2020 -color_trc smpte2084 -colorspace bt2020nc \
+    -tag:v hvc1 hdr.mp4 &
+clip -f lavfi -i testsrc=size=64x64:rate=50 -frames:v 2 -c:v libx265 -x265-params log-level=none \
+    -pix_fmt yuv420p10le -color_primaries bt2020 -color_trc arib-std-b67 -colorspace bt2020nc hlg.mkv &
+clip -f lavfi -i color=c=gray:size=1920x1080:rate=25 -frames:v 30 -c:v libx264 -preset ultrafast \
+    -flags +ilme+ildct -x264-params tff=1 fields.ts &
+finish
+clip -display_rotation -90 -i h264.mp4 -c copy turned.mp4
 printf 'this is not a movie\n' > fake.mov

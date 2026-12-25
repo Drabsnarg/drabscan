@@ -1,6 +1,7 @@
 //! MKV and WebM (RFC 9559): elements with variable-length ids and sizes.
 
-use super::{Tracks, fourcc, source::Source, unlisted};
+use super::details::{Details, Picture, Sound, usual};
+use super::{Tracks, bits, fourcc, source::Source, unlisted};
 use std::io;
 
 const SEGMENT: u32 = 0x1853_8067;
@@ -134,4 +135,111 @@ fn audio(id: &[u8]) -> String {
         id => return format!("Audio: {}", unlisted(id.as_bytes())),
     };
     name.into()
+}
+
+const INFO: u32 = 0x1549_A966;
+/// More than any real file has.
+const MAX_TRACKS: usize = 256;
+
+/// A whole number of up to eight bytes, big end first.
+fn whole(src: &mut Source, parent: &Element, id: u32) -> io::Result<Option<u64>> {
+    let Some(e) = child(src, parent.body, parent.end, id)? else { return Ok(None) };
+    let bytes = bytes(src, Some(e))?;
+    Ok((1..=8).contains(&bytes.len()).then(|| bytes.iter().fold(0, |n, &b| n << 8 | b as u64)))
+}
+
+/// A number with decimals, of four or eight bytes.
+fn float(src: &mut Source, parent: &Element, id: u32) -> io::Result<Option<f64>> {
+    let e = child(src, parent.body, parent.end, id)?;
+    let bytes = bytes(src, e)?;
+    Ok(match *bytes {
+        [a, b, c, d] => Some(f32::from_be_bytes([a, b, c, d]).into()),
+        _ => bytes.try_into().ok().map(f64::from_be_bytes),
+    })
+}
+
+fn text(src: &mut Source, parent: &Element, id: u32) -> io::Result<Option<String>> {
+    let e = child(src, parent.body, parent.end, id)?;
+    let bytes = bytes(src, e)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.trim_end_matches('\0');
+    Ok((!text.is_empty()).then(|| text.into()))
+}
+
+pub fn details(src: &mut Source) -> io::Result<Option<Details>> {
+    let len = src.len();
+    let Some(header) = element_at(src, 0, len)? else { return Ok(None) };
+    let webm = text(src, &header, 0x4282)?.as_deref() == Some("webm");
+    let Some(segment) = child(src, 0, len, SEGMENT)? else { return Ok(None) };
+    let mut found =
+        Details { container: if webm { "WebM" } else { "Matroska" }, ..Default::default() };
+    if let Some(info) = child(src, segment.body, segment.end, INFO)? {
+        // Billionths of a second to a tick; a million when it is not said.
+        let tick = whole(src, &info, 0x2A_D7B1)?.unwrap_or(1_000_000);
+        found.seconds = float(src, &info, 0x4489)?.map(|ticks| ticks * tick as f64 / 1e9);
+    }
+    let Some(list) = child(src, segment.body, segment.end, TRACKS)? else { return Ok(None) };
+    let mut at = list.body;
+    for _ in 0..MAX_TRACKS {
+        let Some(entry) = child(src, at, list.end, TRACK_ENTRY)? else { break };
+        at = entry.end;
+        let id = child(src, entry.body, entry.end, CODEC_ID)?;
+        let id = bytes(src, id)?;
+        match whole(src, &entry, TRACK_TYPE)? {
+            Some(1) if found.picture.is_none() => found.picture = Some(picture(src, &entry, &id)?),
+            Some(2) => found.sounds.push(sound(src, &entry, &id)?),
+            _ => {}
+        }
+    }
+    Ok(Some(found))
+}
+
+fn picture(src: &mut Source, entry: &Element, id: &[u8]) -> io::Result<Picture> {
+    let private = child(src, entry.body, entry.end, CODEC_PRIVATE)?;
+    let private = bytes(src, private)?;
+    let mut picture = Picture { codec: video(id, &private), ..Default::default() };
+    picture.rate = whole(src, entry, 0x23_E383)?.map(|frame| usual(1e9 / frame as f64));
+    if let Some(about) = child(src, entry.body, entry.end, 0xE0)? {
+        let (width, height) = (whole(src, &about, 0xB0)?, whole(src, &about, 0xBA)?);
+        picture.size =
+            width.zip(height).and_then(|(w, h)| Some((w.try_into().ok()?, h.try_into().ok()?)));
+        picture.interlaced = match whole(src, &about, 0x9A)? {
+            Some(1) => Some(true),
+            Some(2) => Some(false),
+            _ => None,
+        };
+        if let Some(colour) = child(src, about.body, about.end, 0x55B0)? {
+            let mut code = |id| {
+                let code = whole(src, &colour, id)?;
+                Ok::<u16, io::Error>(code.and_then(|c| c.try_into().ok()).unwrap_or(0))
+            };
+            (picture.colour.primaries, picture.colour.transfer) = (code(0x55BB)?, code(0x55BA)?);
+            picture.bits = u8::try_from(code(0x55B2)?).ok().filter(|&bits| bits > 0);
+        }
+    }
+    let setup = match id.trim_ascii_end() {
+        b"V_MPEG4/ISO/AVC" => bits::avc_record(&private),
+        b"V_MPEGH/ISO/HEVC" => bits::hevc_record(&private),
+        b"V_AV1" => bits::av1_record(&private),
+        _ => None,
+    };
+    picture.learn(setup.unwrap_or_default());
+    Ok(picture)
+}
+
+fn sound(src: &mut Source, entry: &Element, id: &[u8]) -> io::Result<Sound> {
+    let mut sound = Sound { codec: audio(id), ..Default::default() };
+    // English when it is not said, which mostly means that nobody asked.
+    sound.language = text(src, entry, 0x22_B59C)?.filter(|word| {
+        word != "und"
+            && word.len() <= 12
+            && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    });
+    if let Some(about) = child(src, entry.body, entry.end, 0xE1)? {
+        let mut small =
+            |id| Ok::<_, io::Error>(whole(src, &about, id)?.and_then(|n| n.try_into().ok()));
+        (sound.channels, sound.bits) = (small(0x9F)?, small(0x6264)?);
+        sound.hertz = float(src, &about, 0xB5)?.map(|h| h as u32);
+    }
+    Ok(sound)
 }

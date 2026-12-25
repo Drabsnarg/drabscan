@@ -1,7 +1,7 @@
 //! Codec names read from real files. The samples are generated test patterns
 //! (see scripts/make-samples.sh).
 
-use drabscan::media::{FileKind, kind_from_name, probe, source::Source};
+use drabscan::media::{FileKind, details::details, kind_from_name, probe, source::Source};
 use std::fs::File;
 use std::path::PathBuf;
 
@@ -57,6 +57,12 @@ names_codec! {
     w64: "tone.w64" => "Audio: PCM";
     aac: "tone.aac" => "Audio: AAC";
     mp2: "tone.mp2" => "Audio: MPEG";
+    camera_mov: "camera.mov" => "ProRes 422 HQ";
+    camera_mxf: "camera.mxf" => "ProRes 422 HQ";
+    hdr_mp4: "hdr.mp4" => "HEVC (H.265)";
+    hlg_mkv: "hlg.mkv" => "HEVC (H.265)";
+    fields_ts: "fields.ts" => "H.264";
+    turned_mp4: "turned.mp4" => "H.264";
 }
 
 #[test]
@@ -156,6 +162,9 @@ fn damaged_files_never_crash() {
                 bytes.truncate(random() as usize % original.len());
             }
             let _ = probe(&mut Source::from_bytes(&bytes));
+            if let Ok(Some(found)) = details(&mut Source::from_bytes(&bytes)) {
+                let _ = (found.lines(), found.json());
+            }
         }
     }
 }

@@ -410,3 +410,21 @@ fn the_keys_never_open_a_file_on_a_share() {
     wait(&mut window);
     window.get_by_label("made up");
 }
+
+#[test]
+fn a_chosen_video_shows_what_it_says_about_itself() {
+    let (_keep, mut window) = scanned();
+    window.state_mut().set_view(View::Files);
+    window.state_mut().show(Tab::Find);
+    window.run_steps(3);
+    assert!(window.query_by_label("10-bit 4:2:2").is_none());
+    window.get_all_by_label_contains("a.mov").next().unwrap().click();
+    // It is read on a thread of its own.
+    let start = Instant::now();
+    while window.query_by_label("10-bit 4:2:2").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20), "no details came");
+        std::thread::sleep(Duration::from_millis(5));
+        window.step();
+    }
+    window.get_by_label("64 × 64, 25 fps, progressive");
+}
