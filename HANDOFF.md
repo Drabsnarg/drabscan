@@ -3,7 +3,8 @@
 ## Not released: the list of duplicates (2026-12-25)
 
 Branch `claude/project-thread-1rb4n3`, made from `claude/drabscan-release` at fe150b6. The version
-number is unchanged. No pull request yet. Next: a review by a fresh session, then the owner's yes.
+number is unchanged. No pull request yet. A fresh session
+reviewed a3ef529 and passed it with nothing to change. Next: the owner's yes to a merge.
 
 The owner asked for photo cleanup and OK'd step one only, a view that **lists** exact duplicates, and
 then asked for "duplicates of everything". It moves, renames and deletes nothing. Not approved to
@@ -39,6 +40,13 @@ Known limits:
 - A scan of a whole drive lists the copies that the system and programs keep on purpose. The window and
   the README say to leave those alone. **A later step that moves extras must not offer them.**
 - A Mac's copies that share their contents on the disk are listed, though deleting one frees little.
+
+The review named two things to tighten **before a later step moves files**:
+
+- `Reader::read` looks for a link and then opens by name. Opening without following links and checking
+  the opened file closes the gap between the two.
+- Two files count as names of one file when their number, length and first 64 KB match. A server that
+  repeats numbers could hide a real copy that way. Asking for a link count above 1 as well rules it out.
 
 Not tried: a real drive or photo library, a real network share on Windows or a Mac, a real online-only
 file, and anything by hand. The engine's Windows and Mac parts were linted from Linux. GitHub's machines
