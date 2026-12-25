@@ -101,6 +101,12 @@ impl Art {
         }
     }
 
+    /// Lets go of all that came from files, as another file may be at a path now.
+    /// An answer that is still on its way is replaced by the one asked for next.
+    pub fn forget_files(&mut self) {
+        self.held.retain(|want, _| matches!(want, Want::Kind { .. }));
+    }
+
     fn ask(&mut self, want: &Want) {
         if self.held.contains_key(want) {
             return;

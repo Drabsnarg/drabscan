@@ -4,10 +4,13 @@ use crate::apps::{Apps, System};
 use crate::appsview::AppsView;
 use crate::art::Art;
 use crate::browse::search_box;
+use crate::changes::Bin;
+use crate::changesview::{Changing, Wish};
 use crate::player::Player;
 use crate::ring::{self, Geometry, LEVELS};
 use crate::saved::{self, KINDS, Looks, Narrow, Saved};
 use crate::theme::{self, CREAM as PAPER, DIM, FOAM, PANEL, SHOAL};
+use crate::trash;
 use crate::update::{GitHub, Releases, Version};
 use crate::work::{self, Back, Criteria, Data, Export, Found, Message, Scan};
 use crate::{icon, open, scanfx};
@@ -101,6 +104,17 @@ struct Line {
     pick: Option<Pick>,
 }
 
+/// How a click adds to what is chosen already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Choice {
+    /// This one instead of the others.
+    Only,
+    /// This one too, or no longer.
+    Toggle,
+    /// All from the last one to this one.
+    Range,
+}
+
 /// Something a click asks for, carried out once the frame is drawn.
 pub(crate) enum Action {
     Reveal(Vec<u8>, bool),
@@ -119,7 +133,8 @@ pub(crate) enum Action {
     ForgetFilter(usize),
     ReadApps,
     Uninstall,
-    Choose(Vec<u8>),
+    Choose(Vec<u8>, Choice),
+    Change(Wish),
     Order(Order),
     Up,
     CheckUpdates,
@@ -137,6 +152,7 @@ enum Refresh {
         cancel: Arc<AtomicBool>,
         /// Whether any folder of it has been saved.
         changed: bool,
+        paths: Vec<PathBuf>,
     },
     Done,
 }
@@ -178,10 +194,16 @@ pub struct App {
     volume: f32,
     /// The path of the item in the list that was clicked.
     pub(crate) chosen: Option<Vec<u8>>,
+    /// Every chosen path, that one included.
+    pub(crate) marked: BTreeSet<Vec<u8>>,
+    pub(crate) changing: Changing,
+    pub(crate) bin: Arc<dyn Bin>,
     /// The line to scroll to, when the keys moved the choice.
     pub(crate) bring: Option<usize>,
     /// When they last did, on the window's clock.
     pub(crate) moved: Option<f64>,
+    /// The item that was clicked last, if the keys have not moved on since.
+    pub(crate) clicked: Option<Vec<u8>>,
     /// How many items stand side by side in the list.
     pub(crate) across: usize,
     /// Whether the search box is to be typed in next.
@@ -220,11 +242,13 @@ pub struct App {
 
     cancel: Option<Arc<AtomicBool>>,
     refresh: Refresh,
+    /// Scans that a change made here has put out of date.
+    stale: BTreeSet<PathBuf>,
     /// Asked for while a refresh was running, and next in turn.
     next: Option<Scan>,
     progress: String,
     step: Option<Progress>,
-    messages: Vec<String>,
+    pub(crate) messages: Vec<String>,
     /// Folders whose result looked like a drive had gone away.
     refused: Vec<PathBuf>,
     saving: bool,
@@ -268,8 +292,12 @@ impl App {
             player: None,
             volume: 1.0,
             chosen: None,
+            marked: BTreeSet::new(),
+            changing: Changing::default(),
+            bin: Arc::new(trash::of_this_system()),
             bring: None,
             moved: None,
+            clicked: None,
             across: 1,
             to_search: false,
             advanced: false,
@@ -296,6 +324,7 @@ impl App {
             archive: None,
             cancel: None,
             refresh: Refresh::Due,
+            stale: BTreeSet::new(),
             next: None,
             progress: String::new(),
             step: None,
@@ -310,6 +339,12 @@ impl App {
         app
     }
 
+    /// With another place for deleted files, so that tests leave the real one alone.
+    pub fn with_bin(mut self, bin: Arc<dyn Bin>) -> App {
+        self.bin = bin;
+        self
+    }
+
     /// Whether anything is still being worked on.
     pub fn busy(&self) -> bool {
         let apps = self.apps.loading || self.apps.running.is_some();
@@ -319,6 +354,7 @@ impl App {
             || self.scanning()
             || self.refreshing()
             || self.updates.checking
+            || self.changing.busy()
             || apps
     }
 
@@ -455,10 +491,29 @@ impl App {
         let paths = self.data.as_ref().map_or(Vec::new(), |d| d.refreshable.clone());
         if !self.looks.refresh || paths.is_empty() {
             self.refresh = Refresh::Done;
+            self.refresh_again(Vec::new());
             return;
         }
+        self.stale.clear();
+        self.refresh_these(paths);
+    }
+
+    /// Scans these again in the background, after a change that was made here.
+    /// Whatever is being scanned now goes first.
+    pub(crate) fn refresh_again(&mut self, paths: Vec<PathBuf>) {
+        self.stale.extend(paths);
+        let waits = matches!(self.refresh, Refresh::Due | Refresh::Running { .. });
+        if self.stale.is_empty() || self.scanning() || self.loading || waits {
+            return;
+        }
+        let paths = std::mem::take(&mut self.stale);
+        self.refresh_these(paths.into_iter().collect());
+    }
+
+    fn refresh_these(&mut self, paths: Vec<PathBuf>) {
         let cancel = Arc::new(AtomicBool::new(false));
-        self.refresh = Refresh::Running { cancel: cancel.clone(), changed: false };
+        self.refresh =
+            Refresh::Running { cancel: cancel.clone(), changed: false, paths: paths.clone() };
         self.progress = "Starting…".into();
         let scan = Scan { paths, replace: false, refresh: true, cancel };
         work::scan(self.store.clone_folder(), scan, self.back.clone());
@@ -483,6 +538,9 @@ impl App {
         if let Some(folder) = folder {
             self.go_to(&folder);
         }
+        let scans = self.data.as_ref().map(|d| d.scans.clone()).unwrap_or_default();
+        self.changing
+            .rescanned(|path, when| scans.iter().any(|s| s.scanned_at > when && s.covers(path)));
         self.slices_of = None;
         self.picked = None;
         if self.archive.is_some() {
@@ -490,6 +548,7 @@ impl App {
         }
         self.search();
         self.start_refresh();
+        self.refresh_again(Vec::new());
     }
 
     fn receive(&mut self) {
@@ -546,13 +605,17 @@ impl App {
                 Message::ScansEnded => {
                     self.progress.clear();
                     self.step = None;
-                    if let Refresh::Running { changed, .. } = self.refresh {
+                    if let Refresh::Running { changed, paths, .. } = &mut self.refresh {
+                        let (changed, paths) = (*changed, std::mem::take(paths));
                         self.refresh = Refresh::Done;
                         if let Some(scan) = self.next.take() {
+                            self.stale.extend(paths);
                             self.refresh = Refresh::Due;
                             self.start_scan(scan);
                         } else if changed {
                             self.reload();
+                        } else {
+                            self.refresh_again(Vec::new());
                         }
                     } else {
                         self.cancel = None;
@@ -580,6 +643,12 @@ impl App {
                 Message::Newest(newest) => {
                     self.updates.checking = false;
                     self.updates.newest = Some(newest);
+                }
+                Message::Checked(checked) => self.checked(*checked),
+                Message::Changing(words) => self.change_step(words),
+                Message::Changed(change, done, problems) => {
+                    self.messages.extend(problems);
+                    self.changed(&change, done, text::now());
                 }
                 Message::Saved(result) => {
                     self.saving = false;
@@ -894,6 +963,7 @@ impl App {
                 }
             });
         }
+        self.changing_bar(ui);
         if let Some(newer) = self.updates.newer().filter(|_| !self.updates.put_away) {
             ui.horizontal(|ui| {
                 let words = format!("drabscan {newer} is out. You have {}.", Version::here());
@@ -923,7 +993,7 @@ impl App {
             } else if self.view == View::Apps {
                 "Only apps you tick and confirm are uninstalled, by their own uninstallers."
             } else {
-                "drabscan never changes, moves or deletes your files."
+                "Your files are only changed when you ask for it and confirm."
             };
             ui.label(RichText::new(promise).color(DIM));
         }
@@ -1295,9 +1365,15 @@ impl App {
                 let found = self.found.as_ref().is_some_and(|f| f.total > 0);
                 let exportable = found && !self.saving;
                 egui::Panel::bottom("export").show(ui, |ui| {
-                    if ui.add_enabled(exportable, egui::Button::new("Export list…")).clicked() {
-                        actions.push(Action::Export);
-                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add_enabled(exportable, egui::Button::new("Export list…")).clicked()
+                        {
+                            actions.push(Action::Export);
+                        }
+                        let mut wishes = Vec::new();
+                        self.chosen_bar(ui, &mut wishes);
+                        actions.extend(wishes.into_iter().map(Action::Change));
+                    });
                 });
                 self.browse(ui, actions);
                 return;
@@ -1412,10 +1488,8 @@ impl App {
             }
             Action::ReadApps => self.read_apps(),
             Action::Uninstall => self.uninstall(),
-            Action::Choose(path) => {
-                self.chosen = Some(path);
-                self.moved = None;
-            }
+            Action::Choose(path, choice) => self.choose(path, choice),
+            Action::Change(wish) => self.wish(wish),
             Action::Play(path) => {
                 self.player = Some(Player::open(ctx.clone(), &path));
             }
@@ -1442,7 +1516,7 @@ impl eframe::App for App {
             self.to_search = true;
         }
         let list = matches!(self.view, View::Files | View::Split) && self.tab == Tab::Find;
-        if list && !playing {
+        if list && !playing && !self.changing.asking() {
             self.keys(ui, &mut actions);
         }
         egui::Panel::top("header").show(ui, |ui| self.header(ui, &mut actions));
@@ -1485,10 +1559,12 @@ impl eframe::App for App {
         for action in actions {
             self.act(ui.ctx(), action);
         }
+        let ctx = ui.ctx().clone();
+        self.sheet(&ctx);
     }
 }
 
-/// The only things a right-click offers. None of them changes a file.
+/// What a right-click offers everywhere. None of it changes a file.
 pub(crate) fn menu(
     ui: &mut Ui,
     name: &str,
@@ -1692,7 +1768,8 @@ mod tests {
         let keep = tempfile::tempdir().unwrap();
         let mut app = App::new(egui::Context::default(), Store { folder: keep.path().into() });
         let cancel = Arc::new(AtomicBool::new(false));
-        app.refresh = Refresh::Running { cancel: cancel.clone(), changed: false };
+        app.refresh =
+            Refresh::Running { cancel: cancel.clone(), changed: false, paths: Vec::new() };
         app.scan(vec![keep.path().into()], false);
         assert!(app.next.is_some() && cancel.load(Ordering::Relaxed));
         app.stop();

@@ -112,7 +112,7 @@ top of the window says how old the scans are.
 
 The list shows as details, tiles or icons, with a preview of the chosen item. For a video
 or sound file the preview also shows [what it says about itself](#what-a-video-says-about-itself).
-A preview or thumbnail reads the file. The file is never run or changed. Files
+A preview or thumbnail reads the file, and nothing is run or changed by it. Files
 kept online only are left alone, and on a network drive only the file you click
 is read, never one you pass with the arrow keys. A folder can be listed with everything in it or "This folder only".
 
@@ -131,6 +131,40 @@ The picture comes from Windows or macOS. Neither draws every professional format
 has no common way to ask. For those, drabscan uses [FFmpeg](https://ffmpeg.org) if you have
 installed it yourself: it asks FFmpeg for one frame of the video you chose, and stops it
 after 15 seconds. FFmpeg is not part of drabscan.
+
+### Change files
+
+In the list, click a file or folder to choose it, with Ctrl (Command on a Mac) to add one and
+with Shift for all in between. Then use the buttons below the list, or a right-click:
+
+- **Rename** one of them.
+- **Copy to** or **Move to** another folder.
+- **Move to Recycle Bin**, or Trash on a Mac and Linux.
+
+Each one first shows what it would do, with every path, and waits for a yes. These hold for all:
+
+- **Nothing is replaced.** Where a name is taken, the item is left alone, or gets a number if you
+  tick that.
+- **Nothing is deleted for good.** drabscan has no such command. A drive without a Recycle Bin or
+  Trash refuses, and the file stays. For something too big for its Recycle Bin, Windows itself asks
+  whether to delete it for good: say no to keep it. If you say yes, drabscan says so and logs it.
+- **On a network drive nothing is deleted**, since there may be no Recycle Bin there. Renaming,
+  copying and moving work, and drabscan says so first, as others may be using the files.
+- **A move to another drive** copies each item and then puts the original in the Recycle Bin, so its
+  room is free once you empty that. An original on a network drive stays where it is.
+- **A copy counts only when it is whole.** drabscan waits until each file is on the drive, and then
+  looks once more at everything it copied from. If any of it changed meanwhile, the copy is removed
+  and the original stays. Making sure takes time with many small files.
+- **What changed after you were asked** is left alone. So are whole drives, system folders, your
+  home folder itself and the folder with drabscan's scans.
+
+There is no undo button yet. The Recycle Bin or Trash can put things back, and the log says what went
+where. A copy that is stopped or fails is removed. If drabscan itself is stopped in the middle of
+one, a hidden `.drabscan-copy-…` may stay in the folder you were copying to, and you can delete it.
+Files kept online only are not copied or deleted. On a Mac, a copy stops only between two files.
+
+After a change on this computer's drives, drabscan scans that folder again by itself. For a network
+drive, use its Refresh button; until then the list shows what has gone in a dim colour.
 
 ### Play a film
 
@@ -180,6 +214,8 @@ There are no spaces around a `|`. In a terminal, put quotes around anything with
 | Arrow keys | Move through the list, also while you type a search |
 | Enter | Lists a folder, or shows a file in its folder |
 | Alt+Up | Goes up a level |
+| F2 | Renames the chosen item, after asking |
+| Delete, or Command+Backspace on a Mac | Moves what is chosen to the Recycle Bin or Trash, after asking |
 | Space | In the player: plays or pauses |
 | Left and Right | In the player: five seconds back or on |
 | `,` and `.` | In the player: one frame back or on |
@@ -245,9 +281,10 @@ computer, so look it over before you share it.
 
 ## What it will not do
 
-- **Change the files it scans.** Scanning, searching and the reports only read. The
-  one thing that removes anything is the Apps view: for the apps you tick and confirm,
-  it runs their uninstallers on Windows, or moves them to the Trash on a Mac.
+- **Change a file without asking.** Scanning, searching and the reports only read, and so does
+  the whole terminal program. Two things in the window change something, each only for what you
+  chose and confirmed: [Change files](#change-files), and the Apps view, which runs the
+  uninstallers of apps on Windows or moves them to the Trash on a Mac.
 - **Scan a network drive by itself.** Network drives are listed as "not scanned"
   until you name one. A local scan skips any share mounted inside it and says so.
 - **Hide gaps.** Folders it could not read, and drives it left out, are named
@@ -278,7 +315,8 @@ once it is an hour old. It leaves nothing anywhere else.
 
 The same folder holds a log, `drabscan.log`, for finding out what went wrong. It
 records when each scan ran, which folder it scanned, what it skipped and what it
-could not read. It contains folder names, so look it over before you share it. It
+could not read, and each file you renamed, copied, moved or put in the Recycle Bin. It
+contains names of folders and files, so look it over before you share it. It
 is never sent anywhere. At 1 MB it becomes `drabscan.old.log` and a new one
 starts, so the two stay near 2 MB.
 

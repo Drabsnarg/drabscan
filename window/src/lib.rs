@@ -1,11 +1,13 @@
-//! The drabscan window. It reads what the engine saved and never changes,
-//! moves or deletes anyone's files.
+//! The drabscan window. It shows what the engine saved. Only `changes` and
+//! `trash` touch anyone's files, and only what the person confirmed.
 
 pub mod app;
 pub mod apps;
 mod appsview;
 mod art;
 mod browse;
+pub mod changes;
+mod changesview;
 mod ffmpeg;
 mod film;
 mod history;
@@ -18,5 +20,6 @@ mod scanfx;
 mod sound;
 mod still;
 mod theme;
+pub mod trash;
 pub mod update;
 mod work;

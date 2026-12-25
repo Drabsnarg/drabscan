@@ -93,9 +93,16 @@ fn a_film_plays_steps_and_closes() {
     until(&mut window, "one back", |w| has(w, "frame 98 "));
     press(&mut window, Key::ArrowLeft);
     until(&mut window, "the first", |w| has(w, "frame 0 "));
+    // What changes files belongs to the list, which is not there now.
+    press(&mut window, Key::F2);
+    press(&mut window, Key::Delete);
     press(&mut window, Key::Escape);
     assert!(!has(&window, "Back to the files"));
     assert_eq!(window.state().chosen_name().unwrap(), "harbor.mov", "the list is as it was");
+    window.run_steps(3);
+    assert!(!has(&window, "New name") && !has(&window, "Move “harbor.mov”"));
+    press(&mut window, Key::F2);
+    assert!(has(&window, "New name"), "the keys are back");
 }
 
 #[test]

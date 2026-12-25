@@ -1,4 +1,4 @@
-//! A short record of past scans, kept beside the saved scans and never sent
+//! A short record of past scans and of changes to files, kept beside the saved scans and never sent
 //! anywhere. It names folders, so it is as private as the scans are.
 
 use crate::index::{Index, SkipReason};
@@ -55,6 +55,11 @@ impl Log {
             count(opened as u64, "media file")
         ));
         self.write(&lines)
+    }
+
+    /// One line about something else that was done.
+    pub fn note(&self, line: &str) -> io::Result<()> {
+        self.write(&[printable(line.as_bytes())])
     }
 
     fn write(&self, lines: &[String]) -> io::Result<()> {

@@ -3,8 +3,9 @@
 ## Not released: codec details and preview (2026-12-24)
 
 Branch `claude/project-thread-jzo88f`, made from `claude/drabscan-release` after 1.2.0. The version
-number is unchanged. It needs a review by a fresh session, then the owner's yes, before any merge.
-The player, made at the same time, is merged into this branch. The file operations are on another branch.
+number is unchanged. The player and the file changes are merged into this branch. On 2026-12-24 the owner
+chose: a fresh session rechecks this branch, and if it passes, it is merged into
+`claude/drabscan-release`. No release was asked for.
 
 The owner asked for "a video codec reader and preview". Codec names, and still pictures on Windows,
 were there already. New:
@@ -30,11 +31,12 @@ Worth a close look in the review:
 - Damaged files: 2.1 million altered samples gave no panic, and the slowest took under 1 ms. That was a
   one-time run in release mode with overflow checks; a shorter version is in `tests/details.rs`.
 
-A fresh session reviewed e3dcbf6 and passed it with small fixes advised. Fixed since, and not reviewed:
-a long box header past the end of its parent wrapped a number (harmless in a release build), a stuck
-FFmpeg was waited for twice, and a link to an FFmpeg on a share was followed. It also found that the
-file operations branch lets a share file be read that was only reached by the keys; that has to be fixed
-there before the two are merged. After that merge, `online_only` is in `art.rs` twice.
+A fresh session reviewed e3dcbf6 and passed it with small fixes advised. Fixed since: a long box header
+past the end of its parent wrapped a number (harmless in a release build), a stuck FFmpeg was waited for
+twice, and a link to an FFmpeg on a share was followed. Two more faults came up when the branches were put
+together, and each has a test that fails without its fix. The buttons under the preview moved up when the
+details arrived, so that a click on "Play" could miss. And after a rename or move, another file that took
+the same name showed the details and picture of the first (`Art::forget_files`).
 
 Not tried: a real camera file of any make, anything by hand on Windows or a Mac, and FFmpeg on a real
 share. The samples come from FFmpeg's encoders. On 53 of them, 331 values were compared with ffprobe. All agree,
@@ -45,12 +47,75 @@ Known limits: interlaced H.264 is not called that unless the container says so, 
 that it is possible. HEVC in a transport stream shows its codec and duration only. One file is read at a
 time, so a slow picture holds up the next preview.
 
+## Not released: changing files (2026-12-24)
+
+Branch `claude/project-thread-janvh4`, made from `claude/drabscan-release` with 1.2.0 in it. The version
+is still 1.2.0 and has to be raised before a release. Merged into `claude/drabscan-release` as pull
+request 5 (fc3420e) on 2026-12-24, after two rechecks by a fresh session and the owner's yes.
+
+The owner asked for file operations like those of Directory Opus. This is the cheap first version, in
+drabscan's own design: rename, copy, move, and the Recycle Bin or Trash, for one or several items of the
+list. It ends the promise that drabscan never changes files, so the README and the words at the bottom
+of the window say what holds now.
+
+- **`window/src/changes.rs`** has `check` (reads only, gives what the question shows) and `run`, which
+  checks each item again just before it acts. The engine and the terminal program still change nothing.
+- **`window/src/trash.rs`** hands items to the system's bin, one implementation for each system.
+- **`window/src/changesview.rs`** is the question, the progress and the result.
+- After a change the saved scans of local drives that hold it are refreshed (`App::refresh_again`).
+
+Worth a close look in the review, as these can lose files:
+
+- `rename_new`: it must never replace. Linux and Mac use the system's own exclusive rename. Drives that
+  do not know it go through `rename_reserved`, which takes the name with an empty file or folder first.
+- `copy_new`: deletes only the `.drabscan-copy-…` it has just made (`remove_own`). A `census` of the
+  original before and after the copy finds work that was saved meanwhile, and each file is synced.
+- Windows: `PreDeleteItem` stops a delete that would not go to the bin, and `FOF_WANTNUKEWARNING` has
+  Windows ask about what is too big for it. The first has not met a drive without a bin, nor the second a
+  file that is too big.
+- `Care::holds_back` and `look`, for what must never be moved or deleted.
+- Between the question and the act only a folder's own date is compared, not what lies deeper in it. A
+  folder on the way to the bin or renamed takes that along, so nothing is lost.
+- A folder that holds online-only files can go to the bin. Only a file chosen by itself is refused.
+
+A fresh session reviewed 374e009 and found three faults: work saved deep in a folder during a move to
+another drive was missing from the copy, a rename in a case-sensitive folder on Windows could replace
+another file, and an original could be binned before its copy was on the drive. These, "deleted for
+good" being told as binned, the log being written only at the end, and most of the smaller points are
+fixed, each of the first five with a test.
+
+The recheck of a8defdb confirmed those and found one more: on a drive that cannot rename without
+replacing, an error while the old name was removed could take both names away (`drop_first_name`, now
+with a test). It also found that errors on closing a copy were dropped on Linux, and that a Mac took any
+sync error as a reason for the weaker sync (`on_the_drive`). Both are changed, without a test, as a
+throwaway drive does not give those errors. A second recheck of
+1f7cf6e passed. It advised one more guard of the same kind, for a drive without hard links as well
+(`replace_reserved`), which is in with a test. The Mac runs on GitHub were green.
+
+Another session found that choosing several items could leave the preview on one that was only passed
+with the arrow keys, and read it from a network drive. The preview now goes by the item that was clicked
+(`App::was_clicked`), with a test.
+
+Known: on Linux a copy does not keep extended attributes. A sync for each file makes copies of very many
+small files slow.
+
+Not tried by hand, by anyone: any of it on a real Windows PC or Mac, a real network share, and a drive
+without a Recycle Bin. Tests use throwaway files, and on Windows and a Mac one test puts a small made-up
+file and folder in the real bin.
+
+While a film plays, the keys and buttons for changing files are off. What a change that was still
+running has to tell waits until the player is closed. On Windows a film that is playing may be held open
+by FFmpeg: then its change fails and says so, and the file stays. Nobody has tried that.
+
+Left for later: undo, a new-folder button, renaming many at once, two folders side by side, and drag
+and drop.
+
 ## Not released: the player (branch `claude/drabscan-player`, merged 2026-12-24)
 
 Made from `claude/drabscan-release` at 1.2.0. The owner asked for a video player in drabscan, on a
 branch of its own. It was merged into `claude/drabscan-release` as pull request 4 (9dae834). No version set.
 A fresh session reviewed 46e3fac and found six faults, the worst a freeze on a damaged film
-whose complaints filled the pipe; all are fixed, and the fixes wait for a recheck. The owner chose this way of playing, with the person's own FFmpeg, over only
+whose complaints filled the pipe; all are fixed, and a recheck passed. The owner chose this way of playing, with the person's own FFmpeg, over only
 opening the usual player and over shipping the decoders.
 
 - **FFmpeg is the person's own**, found on the `PATH` and started as a separate program
@@ -80,7 +145,7 @@ Worth a close look in the review:
 ## 1.2.0, the check for updates, released 2026-12-24
 
 Branch `claude/project-thread-o4autb`, made from `claude/drabscan-release` after 1.1.0 was published.
-Reviewed, and released on 2026-12-24.
+Reviewed, released as `v1.2.0` and merged into `claude/drabscan-release`.
 
 The owner asked for drabscan to check git for updates, offer them, and have a tick box that allows the
 automatic check. What was built:
@@ -98,7 +163,7 @@ automatic check. What was built:
 
 A fresh session reviewed 4f578db and found one fault, fixed since with a test: a second open window
 wrote its own copy of all settings and could bring back a tick that was taken away. A window now saves
-only what was changed in it (`Looks::with_changes`). That fix has not been reviewed.
+only what was changed in it (`Looks::with_changes`). That fix passed a recheck.
 
 Known: the check does not follow a proxy that is set only in the Windows or Mac system settings, and it
 stops working for installed copies, with a message, if the repository is ever renamed.
