@@ -2,6 +2,7 @@
 //! answering while a drive is slow to.
 
 use crate::apps::{Apps, Control, InstalledApp, Outcome, Step, batch};
+use crate::changes::{self, Bin, Care, Change, Checked, Did, Done, Item, Step as Changing};
 use crate::update::{Releases, Version};
 use drabscan::index::{Index, NO_DATE, Store};
 use drabscan::job::{self, DriveRow, Event, Request};
@@ -78,6 +79,9 @@ pub enum Message {
     Uninstalled(String, Outcome),
     BatchEnded,
     Newest(Result<Version, String>),
+    Checked(Box<Checked>),
+    Changing(String),
+    Changed(Change, Vec<Done>, Vec<String>),
 }
 
 /// Sends an answer back and asks the window to draw again.
@@ -223,6 +227,86 @@ pub fn uninstall(
         back.send(Message::BatchEnded);
         let (list, problems) = apps.list();
         back.send(Message::Apps(list, problems));
+    });
+}
+
+/// Finds out what a change to files would do.
+pub fn check(data: PathBuf, change: Change, items: Vec<Item>, back: Back) {
+    std::thread::spawn(move || {
+        let checked = match Care::current(&data) {
+            Ok(care) => changes::check(change, items, &care),
+            Err(e) => {
+                let why = format!("the system did not say which drives it has: {e}");
+                let refused = items.into_iter().map(|i| (i.path, why.clone())).collect();
+                Checked { change, ready: Vec::new(), refused, notes: Vec::new() }
+            }
+        };
+        back.send(Message::Checked(Box::new(checked)));
+    });
+}
+
+/// Does what was confirmed, and writes each result in the log.
+pub fn change(
+    data: PathBuf,
+    checked: Checked,
+    keep_both: bool,
+    bin: Arc<dyn Bin>,
+    cancel: Arc<AtomicBool>,
+    back: Back,
+) {
+    std::thread::spawn(move || {
+        let shown = |path: &std::path::Path| printable(path.as_os_str().as_encoded_bytes());
+        let of = checked.ready.len();
+        let doing = match &checked.change {
+            Change::Rename(_) => "Renaming",
+            Change::Copy(_) => "Copying",
+            Change::Move(_) => "Moving",
+            Change::Trash => "Moving to the bin",
+        };
+        let mut now = String::new();
+        let mut step = |step: Changing| {
+            let words = match step {
+                Changing::Started(at, path) => {
+                    now = format!("{doing} {} of {of}: {}", at + 1, shown(path));
+                    now.clone()
+                }
+                Changing::Copied(bytes) => format!("{now}, {} copied", size(bytes)),
+            };
+            back.send(Message::Changing(words));
+        };
+        let done = match Care::current(&data) {
+            Ok(care) => changes::run(&checked, keep_both, &care, &*bin, &cancel, &mut step),
+            Err(e) => {
+                let why = format!("the system did not say which drives it has: {e}");
+                let left = |r: &changes::Ready| Done {
+                    from: r.item.path.clone(),
+                    result: Err(why.clone()),
+                };
+                checked.ready.iter().map(left).collect()
+            }
+        };
+        let log = Log::new(data);
+        let mut problems = Vec::new();
+        for Done { from, result } in &done {
+            let from = shown(from);
+            let line = match result {
+                Ok(Did::Renamed(to)) => format!("renamed: {from} to {}", shown(to)),
+                Ok(Did::Copied(to)) => format!("copied: {from} to {}", shown(to)),
+                Ok(Did::Moved(to)) => format!("moved: {from} to {}", shown(to)),
+                Ok(Did::MovedByCopy(to, None)) => {
+                    format!("moved: {from} to {}, original in the {}", shown(to), changes::BIN)
+                }
+                Ok(Did::MovedByCopy(to, Some(why))) => {
+                    format!("copied: {from} to {}, original stays: {why}", shown(to))
+                }
+                Ok(Did::Trashed) => format!("moved to the {}: {from}", changes::BIN),
+                Err(why) => format!("not changed: {from}: {why}"),
+            };
+            if let Err(e) = log.note(&line) {
+                problems = vec![format!("Could not write to the log: {e}")];
+            }
+        }
+        back.send(Message::Changed(checked.change, done, problems));
     });
 }
 

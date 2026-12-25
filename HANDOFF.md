@@ -1,10 +1,46 @@
 # Handoff
 
-## Where it stands: 1.2.0, the check for updates (2026-12-24)
+## Where it stands: changing files, not released (2026-12-24)
+
+Branch `claude/project-thread-janvh4`, made from `claude/drabscan-release` with 1.2.0 in it. The version
+is still 1.2.0 and has to be raised before a release. It needs a review by a fresh session, then the
+owner's yes. Video preview and playback are on a branch of their own, which also touches `app.rs` and
+`browse.rs`, so expect to merge those by hand.
+
+The owner asked for file operations like those of Directory Opus. This is the cheap first version, in
+drabscan's own design: rename, copy, move, and the Recycle Bin or Trash, for one or several items of the
+list. It ends the promise that drabscan never changes files, so the README and the words at the bottom
+of the window say what holds now.
+
+- **`window/src/changes.rs`** has `check` (reads only, gives what the question shows) and `run`, which
+  checks each item again just before it acts. The engine and the terminal program still change nothing.
+- **`window/src/trash.rs`** hands items to the system's bin, one implementation for each system.
+- **`window/src/changesview.rs`** is the question, the progress and the result.
+- After a change the saved scans of local drives that hold it are refreshed (`App::refresh_again`).
+
+Worth a close look in the review, as these can lose files:
+
+- `rename_new`: it must never replace. Linux and Mac use the system's own exclusive rename. Drives that
+  do not know it go through `rename_reserved`, which takes the name with an empty file or folder first.
+- `copy_new`: the only place that deletes, and only the `.drabscan-copy-…` it has just made.
+- Windows: `PreDeleteItem` stops a delete that would not go to the bin, and `FOF_WANTNUKEWARNING` has
+  Windows ask about what is too big for it. The first has not met a drive without a bin, nor the second a
+  file that is too big.
+- `Care::holds_back` and `look`, for what must never be moved or deleted.
+- A folder's own date is compared between the question and the act, but not what lies deeper in it.
+- A folder that holds online-only files can go to the bin. Only a file chosen by itself is refused.
+
+Not tried by hand, by anyone: any of it on a real Windows PC or Mac, a real network share, and a drive
+without a Recycle Bin. Tests use throwaway files, and on Windows and a Mac one test puts a small made-up
+file and folder in the real bin.
+
+Left for later: undo, a new-folder button, renaming many at once, two folders side by side, and drag
+and drop.
+
+## 1.2.0, the check for updates, released 2026-12-24
 
 Branch `claude/project-thread-o4autb`, made from `claude/drabscan-release` after 1.1.0 was published.
-Not released: it needs a review by a fresh session, then the owner's yes. The version is already set to
-1.2.0, so that the reviewed commit can be the tagged one.
+Reviewed, released as `v1.2.0` and merged into `claude/drabscan-release`.
 
 The owner asked for drabscan to check git for updates, offer them, and have a tick box that allows the
 automatic check. What was built:
@@ -22,7 +58,7 @@ automatic check. What was built:
 
 A fresh session reviewed 4f578db and found one fault, fixed since with a test: a second open window
 wrote its own copy of all settings and could bring back a tick that was taken away. A window now saves
-only what was changed in it (`Looks::with_changes`). That fix has not been reviewed.
+only what was changed in it (`Looks::with_changes`). That fix passed a recheck.
 
 Known: the check does not follow a proxy that is set only in the Windows or Mac system settings, and it
 stops working for installed copies, with a message, if the repository is ever renamed.

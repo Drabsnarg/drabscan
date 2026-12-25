@@ -53,6 +53,11 @@ pub struct Art {
     held: HashMap<Want, Held>,
 }
 
+/// Whether a file is kept online only, so that reading it would download it.
+pub(crate) fn online_only(path: &Path) -> bool {
+    system::online_only(path)
+}
+
 /// Requests older than this many are dropped; they have scrolled away.
 const WAITING: usize = 300;
 /// How many answers are kept before starting over.

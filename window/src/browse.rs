@@ -1,8 +1,9 @@
 //! The list of files itself: as details, tiles or icons, and the preview of
 //! the one that is chosen.
 
-use crate::app::{Action, App, Pick, menu, shorten};
+use crate::app::{Action, App, Choice, Pick, menu, shorten};
 use crate::art::{Art, Want};
+use crate::changesview::{Changing, Wish, offers};
 use crate::open;
 use crate::saved::{DENSITIES, Density, SHAPES, Shape};
 use crate::theme::{self, CARD, CREAM, DIM, FOAM, LAMP, LINE, MURK};
@@ -14,6 +15,7 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Key, Modifiers, Rect, Response, RichText, Role,
     Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 /// The file types whose first lines are worth showing.
@@ -230,18 +232,47 @@ fn bring_into_view(ui: &Ui, bring: Option<usize>, first: usize, height: f32) {
 }
 
 /// What a click on an item does, whatever shape it is drawn in.
-fn answer(response: Response, told: &Told, actions: &mut Vec<Action>) {
+fn answer(response: Response, told: &Told, chosen: &Chosen, actions: &mut Vec<Action>) {
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, told.spoken()));
     let place = Some((told.hit.path.clone(), told.is_folder()));
-    if response.clicked() || response.secondary_clicked() {
-        actions.push(Action::Choose(told.hit.path.clone()));
+    let among = chosen.marked.contains(&told.hit.path);
+    if response.clicked() {
+        let held = response.ctx.input(|i| i.modifiers);
+        let choice = match (held.shift, held.command) {
+            (true, _) => Choice::Range,
+            (_, true) => Choice::Toggle,
+            _ => Choice::Only,
+        };
+        actions.push(Action::Choose(told.hit.path.clone(), choice));
+    } else if response.secondary_clicked() && !among {
+        // A right-click on one of several chosen is about all of them.
+        actions.push(Action::Choose(told.hit.path.clone(), Choice::Only));
     }
     if response.double_clicked() {
         actions.push(enter(&told.hit.path, told.is_folder()));
     }
     let tip = format!("{}\n{}", told.name, told.folder);
     let response = response.on_hover_text(tip);
-    response.context_menu(|ui| menu(ui, &told.name, &place, true, actions));
+    response.context_menu(|ui| {
+        menu(ui, &told.name, &place, true, actions);
+        ui.separator();
+        let many = if among { chosen.marked.len() } else { 1 };
+        let free = !chosen.changing.busy() && !chosen.changing.is_gone(&told.hit.path);
+        offers(ui, many, free, |wish| actions.push(Action::Change(wish)));
+    });
+}
+
+/// What is chosen, and what has been changed since the scan.
+struct Chosen<'a> {
+    marked: &'a BTreeSet<Vec<u8>>,
+    changing: &'a Changing,
+}
+
+impl Chosen<'_> {
+    /// The colour of a name: dim once it is no longer there.
+    fn colour(&self, told: &Told) -> Color32 {
+        if self.changing.is_gone(&told.hit.path) { DIM.gamma_multiply(0.6) } else { CREAM }
+    }
 }
 
 impl App {
@@ -307,9 +338,40 @@ impl App {
             Some(None) => now.unwrap_or(0),
             Some(Some(next)) => next.min(last),
         };
-        self.chosen = Some(found.hits[next].path.clone());
+        let next_path = found.hits[next].path.clone();
+        self.marked = BTreeSet::from([next_path.clone()]);
+        self.chosen = Some(next_path);
         self.bring = Some(next);
         self.moved = Some(self.back.ctx.input(|i| i.time));
+    }
+
+    /// Takes over a click on an item.
+    pub(crate) fn choose(&mut self, path: Vec<u8>, choice: Choice) {
+        self.moved = None;
+        let hits = || self.found.iter().flat_map(|f| f.hits.iter().map(|h| &h.path));
+        match choice {
+            Choice::Only => self.marked = BTreeSet::from([path.clone()]),
+            Choice::Toggle => {
+                if self.marked.remove(&path) {
+                    // The preview goes on to one that is still chosen.
+                    self.chosen = self.marked.first().cloned();
+                    return;
+                }
+                self.marked.insert(path.clone());
+            }
+            Choice::Range => {
+                let from = self.chosen.as_ref().and_then(|c| hits().position(|h| h == c));
+                let to = hits().position(|h| *h == path);
+                if let (Some(from), Some(to)) = (from, to) {
+                    let (first, last) = (from.min(to), from.max(to));
+                    // The one it started from stays, for the next such click.
+                    self.marked = hits().skip(first).take(last - first + 1).cloned().collect();
+                    return;
+                }
+                self.marked = BTreeSet::from([path.clone()]);
+            }
+        }
+        self.chosen = Some(path);
     }
 
     /// The keys of the list. Another box that is being typed in keeps its keys.
@@ -323,6 +385,17 @@ impl App {
         if pressed(Modifiers::ALT, Key::ArrowUp) {
             actions.push(Action::Up);
             return;
+        }
+        // While a name is typed, Delete is for its letters.
+        if !typing && !self.marked.is_empty() {
+            // Command and Backspace is what a Mac uses.
+            if pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::COMMAND, Key::Backspace)
+            {
+                actions.push(Action::Change(Wish::Trash));
+            }
+            if pressed(Modifiers::NONE, Key::F2) {
+                actions.push(Action::Change(Wish::Rename));
+            }
         }
         let across = self.across as isize;
         let mut by = Vec::new();
@@ -414,7 +487,8 @@ impl App {
         self.across = 1;
         let bring = self.bring.take();
         let Some(found) = &self.found else { return };
-        let (art, chosen) = (&mut self.art, &self.chosen);
+        let art = &mut self.art;
+        let chosen = Chosen { marked: &self.marked, changing: &self.changing };
         let body = FontId::proportional(13.0);
         let small = FontId::monospace(11.5);
         egui::ScrollArea::vertical().id_salt("details").auto_shrink(false).show_rows(
@@ -427,7 +501,7 @@ impl App {
                     let told = Told::of(&found.hits[at]);
                     let (rect, response) =
                         ui.allocate_exact_size(vec2(width, height), Sense::click());
-                    back(ui, rect, &response, chosen.as_ref() == Some(&told.hit.path), at % 2 == 1);
+                    back(ui, rect, &response, chosen.marked.contains(&told.hit.path), at % 2 == 1);
                     let [name, folder, bytes, modified, kind] = columns.cut(rect);
                     let spot = Rect::from_min_size(
                         pos2(name.left(), rect.center().y - side / 2.0),
@@ -435,7 +509,7 @@ impl App {
                     );
                     icon(ui, art, &told, spot, &networks);
                     let words = name.with_min_x(spot.right() + 8.0);
-                    line(ui, words, &told.name, body.clone(), CREAM, false);
+                    line(ui, words, &told.name, body.clone(), chosen.colour(&told), false);
                     let fits = (folder.width() / 6.4) as usize;
                     let place = shorten(&told.folder, fits);
                     line(ui, folder, &place, FontId::proportional(12.0), DIM, false);
@@ -447,7 +521,7 @@ impl App {
                         about = format!("{about} · {}", told.hit.codec);
                     }
                     line(ui, kind, &about, FontId::proportional(12.0), DIM, false);
-                    answer(response, &told, actions);
+                    answer(response, &told, &chosen, actions);
                 }
             },
         );
@@ -469,7 +543,8 @@ impl App {
         let cell = vec2(width / across as f32 - 6.0, cell.y);
         self.across = across;
         let bring = self.bring.take().map(|at| at / across);
-        let (art, chosen) = (&mut self.art, &self.chosen);
+        let art = &mut self.art;
+        let chosen = Chosen { marked: &self.marked, changing: &self.changing };
         egui::ScrollArea::vertical()
             .id_salt(if tiles { "tiles" } else { "icons" })
             .auto_shrink(false)
@@ -483,7 +558,7 @@ impl App {
                         for hit in &found.hits[from..to] {
                             let told = Told::of(hit);
                             let (rect, response) = ui.allocate_exact_size(cell, Sense::click());
-                            back(ui, rect, &response, chosen.as_ref() == Some(&hit.path), false);
+                            back(ui, rect, &response, chosen.marked.contains(&hit.path), false);
                             let side =
                                 if tiles { rect.height() - 14.0 } else { rect.height() - 46.0 };
                             let spot = if tiles {
@@ -500,7 +575,8 @@ impl App {
                                     rect.with_min_x(spot.right() + 10.0).shrink2(vec2(4.0, 0.0));
                                 let top = words.with_max_y(rect.center().y + 2.0);
                                 let low = words.with_min_y(rect.center().y - 2.0);
-                                line(ui, top, &told.name, FontId::proportional(13.0), CREAM, false);
+                                let font = FontId::proportional(13.0);
+                                line(ui, top, &told.name, font, chosen.colour(&told), false);
                                 let about = format!("{} · {}", told.bytes(), told.kind());
                                 line(ui, low, &about, FontId::proportional(11.5), DIM, false);
                             } else {
@@ -508,9 +584,9 @@ impl App {
                                     pos2(rect.left() + 4.0, spot.bottom() + 4.0),
                                     pos2(rect.right() - 4.0, rect.bottom() - 2.0),
                                 );
-                                two_lines(ui, name, &told.name);
+                                two_lines(ui, name, &told.name, chosen.colour(&told));
                             }
-                            answer(response, &told, actions);
+                            answer(response, &told, &chosen, actions);
                         }
                     });
                 }
@@ -611,14 +687,18 @@ fn thumbnail(ui: &Ui, art: &mut Art, told: &Told, rect: Rect, networks: &Network
     icon(ui, art, told, rect, networks);
 }
 
-fn two_lines(ui: &Ui, rect: Rect, name: &str) {
-    let mut job =
-        egui::text::LayoutJob::simple(name.into(), FontId::proportional(12.0), CREAM, rect.width());
+fn two_lines(ui: &Ui, rect: Rect, name: &str, colour: Color32) {
+    let mut job = egui::text::LayoutJob::simple(
+        name.into(),
+        FontId::proportional(12.0),
+        colour,
+        rect.width(),
+    );
     job.wrap.max_rows = 2;
     job.wrap.break_anywhere = true;
     job.halign = egui::Align::Center;
     let galley = ui.painter().layout_job(job);
-    ui.painter_at(rect).galley(pos2(rect.center().x, rect.top()), galley, CREAM);
+    ui.painter_at(rect).galley(pos2(rect.center().x, rect.top()), galley, colour);
 }
 
 #[cfg(test)]
