@@ -4,8 +4,8 @@
 
 Made from `claude/drabscan-release` at 1.2.0. The owner asked for a video player in drabscan, on a
 branch of its own. Codec details and preview, and file operations, are on other branches. Not reviewed,
-not merged, no version set. The owner was asked how it should play and had not answered when this was
-written; this is the recommended way.
+not merged, no version set. The owner chose this way of playing, with the person's own FFmpeg, over only
+opening the usual player and over shipping the decoders.
 
 - **FFmpeg is the person's own**, found on the `PATH` and started as a separate program
   (`window/src/ffmpeg.rs`, which the preview branch may share, so keep it the same in both). Nothing of it
