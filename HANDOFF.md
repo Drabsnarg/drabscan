@@ -1,10 +1,73 @@
 # Handoff
 
-## Not merged: the player (branch `claude/drabscan-player`, 2026-12-24)
+## Where it stands: changing files, not released (2026-12-24)
+
+Branch `claude/project-thread-janvh4`, made from `claude/drabscan-release` with 1.2.0 in it. The version
+is still 1.2.0 and has to be raised before a release. It needs a review by a fresh session, then the
+owner's yes. The player is merged into this branch. Codec details are on a branch of their own, which
+also touches `app.rs` and `browse.rs`, so expect to merge those by hand.
+
+The owner asked for file operations like those of Directory Opus. This is the cheap first version, in
+drabscan's own design: rename, copy, move, and the Recycle Bin or Trash, for one or several items of the
+list. It ends the promise that drabscan never changes files, so the README and the words at the bottom
+of the window say what holds now.
+
+- **`window/src/changes.rs`** has `check` (reads only, gives what the question shows) and `run`, which
+  checks each item again just before it acts. The engine and the terminal program still change nothing.
+- **`window/src/trash.rs`** hands items to the system's bin, one implementation for each system.
+- **`window/src/changesview.rs`** is the question, the progress and the result.
+- After a change the saved scans of local drives that hold it are refreshed (`App::refresh_again`).
+
+Worth a close look in the review, as these can lose files:
+
+- `rename_new`: it must never replace. Linux and Mac use the system's own exclusive rename. Drives that
+  do not know it go through `rename_reserved`, which takes the name with an empty file or folder first.
+- `copy_new`: deletes only the `.drabscan-copy-…` it has just made (`remove_own`). A `census` of the
+  original before and after the copy finds work that was saved meanwhile, and each file is synced.
+- Windows: `PreDeleteItem` stops a delete that would not go to the bin, and `FOF_WANTNUKEWARNING` has
+  Windows ask about what is too big for it. The first has not met a drive without a bin, nor the second a
+  file that is too big.
+- `Care::holds_back` and `look`, for what must never be moved or deleted.
+- Between the question and the act only a folder's own date is compared, not what lies deeper in it. A
+  folder on the way to the bin or renamed takes that along, so nothing is lost.
+- A folder that holds online-only files can go to the bin. Only a file chosen by itself is refused.
+
+A fresh session reviewed 374e009 and found three faults: work saved deep in a folder during a move to
+another drive was missing from the copy, a rename in a case-sensitive folder on Windows could replace
+another file, and an original could be binned before its copy was on the drive. These, "deleted for
+good" being told as binned, the log being written only at the end, and most of the smaller points are
+fixed, each of the first five with a test.
+
+The recheck of a8defdb confirmed those and found one more: on a drive that cannot rename without
+replacing, an error while the old name was removed could take both names away (`drop_first_name`, now
+with a test). It also found that errors on closing a copy were dropped on Linux, and that a Mac took any
+sync error as a reason for the weaker sync (`on_the_drive`). Both are changed, without a test, as a
+throwaway drive does not give those errors. A second recheck of
+1f7cf6e passed. It advised one more guard of the same kind, for a drive without hard links as well
+(`replace_reserved`), which is in with a test. Before a merge the Mac runs on GitHub have to be green.
+
+Another session found that choosing several items could leave the preview on one that was only passed
+with the arrow keys, and read it from a network drive. The preview now goes by the item that was clicked
+(`App::was_clicked`), with a test.
+
+Known: on Linux a copy does not keep extended attributes. A sync for each file makes copies of very many
+small files slow.
+
+Not tried by hand, by anyone: any of it on a real Windows PC or Mac, a real network share, and a drive
+without a Recycle Bin. Tests use throwaway files, and on Windows and a Mac one test puts a small made-up
+file and folder in the real bin.
+
+While a film plays, the keys and buttons for changing files are off. What a change that was still
+running has to tell waits until the player is closed. On Windows a film that is playing may be held open
+by FFmpeg: then its change fails and says so, and the file stays. Nobody has tried that.
+
+Left for later: undo, a new-folder button, renaming many at once, two folders side by side, and drag
+and drop.
+
+## The player, merged but not released (branch `claude/drabscan-player`, 2026-12-24)
 
 Made from `claude/drabscan-release` at 1.2.0. The owner asked for a video player in drabscan, on a
-branch of its own. Codec details and preview, and file operations, are on other branches. Not merged, no
-version set. A fresh session reviewed 46e3fac and found six faults, the worst a freeze on a damaged film
+branch of its own. Merged into `claude/drabscan-release` with pull request 4, no version set. A fresh session reviewed 46e3fac and found six faults, the worst a freeze on a damaged film
 whose complaints filled the pipe; all are fixed, and the fixes wait for a recheck. The owner chose this way of playing, with the person's own FFmpeg, over only
 opening the usual player and over shipping the decoders.
 
@@ -35,7 +98,7 @@ Worth a close look in the review:
 ## 1.2.0, the check for updates, released 2026-12-24
 
 Branch `claude/project-thread-o4autb`, made from `claude/drabscan-release` after 1.1.0 was published.
-Reviewed, and released on 2026-12-24.
+Reviewed, released as `v1.2.0` and merged into `claude/drabscan-release`.
 
 The owner asked for drabscan to check git for updates, offer them, and have a tick box that allows the
 automatic check. What was built:
@@ -53,7 +116,7 @@ automatic check. What was built:
 
 A fresh session reviewed 4f578db and found one fault, fixed since with a test: a second open window
 wrote its own copy of all settings and could bring back a tick that was taken away. A window now saves
-only what was changed in it (`Looks::with_changes`). That fix has not been reviewed.
+only what was changed in it (`Looks::with_changes`). That fix passed a recheck.
 
 Known: the check does not follow a proxy that is set only in the Windows or Mac system settings, and it
 stops working for installed copies, with a message, if the repository is ever renamed.
