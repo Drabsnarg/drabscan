@@ -4,7 +4,7 @@
 
 Branch `claude/project-thread-jzo88f`, made from `claude/drabscan-release` after 1.2.0. The version
 number is unchanged. It needs a review by a fresh session, then the owner's yes, before any merge.
-The video player and the file operations are separate branches made at the same time.
+The player, made at the same time, is merged into this branch. The file operations are on another branch.
 
 The owner asked for "a video codec reader and preview". Codec names, and still pictures on Windows,
 were there already. New:
@@ -17,8 +17,7 @@ were there already. New:
 - **The preview** lists the same lines, and has a picture on more systems: Quick Look on a Mac (thumbnails
   in the list too), and otherwise one frame from FFmpeg where the person has installed it
   (`window/src/still.rs`). FFmpeg is not bundled: it would add far more than drabscan's own size, and
-  its licence is LGPL or GPL. `window/src/ffmpeg.rs` is shared with the player's branch and has to stay
-  the same on both.
+  its licence is LGPL or GPL. `window/src/ffmpeg.rs` is the player's, unchanged.
 
 Worth a close look in the review:
 
@@ -26,7 +25,8 @@ Worth a close look in the review:
   `Picture`. Its test covers both. FFmpeg is not even looked for when the file may not be read.
 - What FFmpeg is told: only the file protocol, a list of formats without playlists, a limit on the
   picture size, 15 seconds, and a limit on how much of its answer is read.
-- The Quick Look block in `art.rs`. It was linted for `x86_64-apple-darwin` from Linux.
+- The Quick Look block in `art.rs`. On GitHub's Apple silicon Mac it drew a video; on its Intel Mac it
+  answered with nothing, and did not hang. Why is not known. The `.pkg` is built on that Intel Mac.
 - Damaged files: 2.1 million altered samples gave no panic, and the slowest took under 1 ms. That was a
   one-time run in release mode with overflow checks; a shorter version is in `tests/details.rs`.
 
@@ -45,11 +45,42 @@ Known limits: interlaced H.264 is not called that unless the container says so, 
 that it is possible. HEVC in a transport stream shows its codec and duration only. One file is read at a
 time, so a slow picture holds up the next preview.
 
-## Where it stands: 1.2.0, the check for updates (2026-12-24)
+## Not released: the player (branch `claude/drabscan-player`, merged 2026-12-24)
+
+Made from `claude/drabscan-release` at 1.2.0. The owner asked for a video player in drabscan, on a
+branch of its own. It was merged into `claude/drabscan-release` as pull request 4 (9dae834). No version set.
+A fresh session reviewed 46e3fac and found six faults, the worst a freeze on a damaged film
+whose complaints filled the pipe; all are fixed, and the fixes wait for a recheck. The owner chose this way of playing, with the person's own FFmpeg, over only
+opening the usual player and over shipping the decoders.
+
+- **FFmpeg is the person's own**, found on the `PATH` and started as a separate program
+  (`window/src/ffmpeg.rs`, which the preview branch may share, so keep it the same in both). Nothing of it
+  is in drabscan, so the licence stays MIT and the installer small. Windows' own decoders were passed over
+  because they do not list ProRes, DNxHR or MXF.
+- **`film.rs`** asks `ffprobe` what is in a file, then reads plain pictures from one `ffmpeg` and sound
+  from another. **`sound.rs`** hands the sound to the loudspeaker through the `cpal` library (Apache-2.0,
+  new), and what was heard is the clock that the picture follows. **`player.rs`** draws it over the window.
+- **"Open in your usual player"** works without FFmpeg (`open::in_player`). It takes a real file with a
+  film or sound ending only, never a link or a folder. This is the first time drabscan opens a file.
+- On Linux, building needs `libasound2-dev` and the `.deb` now depends on `libasound2`.
+
+Tried on Linux only, with the real window on a virtual screen: H.264, ProRes in 4K and MPEG-2 in MXF with
+two sound tracks played, the frame number shown was the one drawn into the picture, and flashes came
+30 to 60 ms after their beeps, with the screen drawn by the processor. The Windows and Mac parts were
+only linted from Linux, apart from what GitHub's machines test. Nobody has heard it on a real loudspeaker.
+
+Worth a close look in the review:
+
+- Files made to do harm: the list of formats and the `file` protocol in `ffmpeg.rs`, and that a playlist
+  is refused (`a_list_of_other_files_is_refused` in `film.rs`).
+- That only a press of "Play" reads a file, and that an online-only one is never read.
+- That no `ffmpeg` is left running after the player closes (`put_down` in `film.rs`).
+- Unplugging headphones while it plays, which nobody has tried.
+
+## 1.2.0, the check for updates, released 2026-12-24
 
 Branch `claude/project-thread-o4autb`, made from `claude/drabscan-release` after 1.1.0 was published.
-Not released: it needs a review by a fresh session, then the owner's yes. The version is already set to
-1.2.0, so that the reviewed commit can be the tagged one.
+Reviewed, and released on 2026-12-24.
 
 The owner asked for drabscan to check git for updates, offer them, and have a tick box that allows the
 automatic check. What was built:

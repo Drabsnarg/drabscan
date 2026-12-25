@@ -65,6 +65,8 @@ cd drabscan
 cargo build --release
 ```
 
+On Ubuntu and Debian, `sudo apt install libasound2-dev` first, for the sound of the player.
+
 That makes two programs in `target/release`, each a single file that needs no
 administrator rights: `drabscan-window` is the window, and `drabscan` is the same
 thing for a terminal. On Windows their names end in `.exe`.
@@ -75,7 +77,7 @@ These scripts build the downloads into `dist`:
 | --- | --- | --- |
 | Windows | `powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1` | [Inno Setup](https://jrsoftware.org/isdl.php) |
 | Mac | `bash scripts/build-mac.sh` | Xcode command line tools, PowerShell 7 |
-| Linux | `bash scripts/build-linux.sh` | PowerShell 7 |
+| Linux | `bash scripts/build-linux.sh` | PowerShell 7, `libasound2-dev` |
 
 ## The window
 
@@ -130,6 +132,24 @@ has no common way to ask. For those, drabscan uses [FFmpeg](https://ffmpeg.org) 
 installed it yourself: it asks FFmpeg for one frame of the video you chose, and stops it
 after 15 seconds. FFmpeg is not part of drabscan.
 
+### Play a film
+
+Choose a film or sound file in Find and press "Play", in the preview or with a
+right-click. Nothing plays by itself, and a file on a network drive is read only once
+you press it.
+
+drabscan plays with [FFmpeg](https://ffmpeg.org/download.html), a free program you
+install yourself. It reads nearly every format, ProRes, DNxHR and MXF among them.
+drabscan does not contain it, and says so if it cannot find it. On Windows, `winget install
+ffmpeg` gets it, on a Mac with [Homebrew](https://brew.sh) `brew install ffmpeg`, and on Ubuntu
+or Debian `sudo apt install ffmpeg`. Without it, "Open in your usual player" still hands
+common films and sounds to the player your system uses.
+
+The picture is made to fit 1280 by 720 and shows at most 60 frames a second, so it is for seeing
+what a clip is and not for judging its quality. HDR is not converted and looks pale. If your
+computer cannot keep up, it plays slower and keeps picture and sound together. Camera
+raw files may not play.
+
 ### Search
 
 These work in the window and in a terminal, in any mix:
@@ -160,6 +180,10 @@ There are no spaces around a `|`. In a terminal, put quotes around anything with
 | Arrow keys | Move through the list, also while you type a search |
 | Enter | Lists a folder, or shows a file in its folder |
 | Alt+Up | Goes up a level |
+| Space | In the player: plays or pauses |
+| Left and Right | In the player: five seconds back or on |
+| `,` and `.` | In the player: one frame back or on |
+| Escape | Closes the player |
 
 ## In a terminal
 
@@ -233,7 +257,8 @@ computer, so look it over before you share it.
   now" or have ticked the box for it, which starts unticked. The check asks github.com for the
   number of the newest version. Like any website, GitHub sees your internet address, and that
   the question came from drabscan. Windows may also ask the company that issued GitHub's
-  certificate whether it is still valid. The terminal program never goes on the internet.
+  certificate whether it is still valid. "Get FFmpeg" and "Open the download page" open a page in
+  your browser. The terminal program never goes on the internet.
 - **Update itself.** The downloads are not signed, so drabscan could not tell a genuine one
   from a tampered one. It shows you the page, and you decide.
 
