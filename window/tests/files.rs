@@ -74,6 +74,46 @@ fn a_codec_project_or_age_row_leads_to_its_files() {
 }
 
 #[test]
+fn a_type_row_leads_to_its_files_and_can_be_let_go() {
+    let (_keep, mut window) = scanned();
+    click_row(&mut window, Tab::Type, "Video");
+    assert_eq!(window.state().tab(), Tab::Find);
+    assert_eq!(window.state().found(), 3);
+    click_row(&mut window, Tab::Type, "Documents");
+    assert_eq!(window.state().found(), 1);
+    window.get_by_label("Documents  ×").click();
+    window.run_steps(3);
+    settle(&mut window);
+    assert_eq!(window.state().found(), 6, "everything again");
+}
+
+/// Programs make up endings by the thousand, and the list is laid out anew for
+/// every picture of the window.
+#[test]
+fn a_very_long_list_of_types_is_cut_and_exported_whole() {
+    let (keep, mut window) = scanned();
+    let odd = keep.path().join("odd");
+    fs::create_dir_all(&odd).unwrap();
+    for n in 0..600 {
+        fs::write(odd.join(format!("a.odd{n}")), "made up").unwrap();
+    }
+    window.state_mut().scan(vec![odd], false);
+    settle(&mut window);
+    let sheet = keep.path().join("types.csv");
+    window.state_mut().show(Tab::Type);
+    window.run_steps(3);
+    let rows = window.state().rows();
+    // Two known types, the odd ones, and the row for no type.
+    assert_eq!(rows.len(), 502, "500 types, the sum of the rest, and the other row");
+    assert!(rows[500].starts_with("102 smaller types"), "{}", rows[500]);
+    window.state_mut().export_to(&sheet);
+    settle(&mut window);
+    let text = fs::read_to_string(sheet).unwrap();
+    assert_eq!(text.lines().filter(|l| l.starts_with(".odd")).count(), 600);
+    assert!(!text.contains("smaller types"));
+}
+
+#[test]
 fn filter_boxes_narrow_the_list_without_any_words() {
     let (_keep, mut window) = scanned();
     window.state_mut().show(Tab::Find);

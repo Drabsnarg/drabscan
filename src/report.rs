@@ -1,6 +1,7 @@
-//! Adds up space by codec, project and age, and answers the archive question.
+//! Adds up space by codec, type of file, project and age, and answers the archive question.
 
 use crate::index::{Index, NO_DATE, SkipReason, codec, key};
+use crate::kinds;
 use crate::text::printable;
 use crate::volumes::{Kind, Volumes, is_inside};
 use std::collections::HashMap;
@@ -365,6 +366,28 @@ pub fn by_codec(selection: &Selection) -> Vec<Row> {
                 })
             });
             rows[row].add(index, file);
+        }
+    }
+    sort(&mut rows);
+    rows
+}
+
+/// Space per type of file, going by the names alone.
+pub fn by_type(selection: &Selection) -> Vec<Row> {
+    let mut rows = vec![Row::other(kinds::NO_TYPE)];
+    let mut places = HashMap::from([(rows[0].name.clone(), 0)]);
+    for part in &selection.parts {
+        // Endings as they are written, so that each is only looked up once.
+        let mut row_of = HashMap::new();
+        for file in part.files() {
+            let ending = kinds::ending(part.index.file_name(file));
+            let row = *row_of.entry(ending).or_insert_with(|| {
+                *places.entry(kinds::of_ending(ending)).or_insert_with_key(|name| {
+                    rows.push(Row::new(name));
+                    rows.len() - 1
+                })
+            });
+            rows[row].add(part.index, file);
         }
     }
     sort(&mut rows);

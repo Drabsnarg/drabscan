@@ -2,10 +2,11 @@
 
 use crate::clock;
 use crate::index::{Index, NO_DATE, key};
+use crate::kinds::{self, KINDS};
 use crate::report::{AGES, DAY, NO_USABLE_DATE, Part, Selection, date};
 use crate::text::{self, parse_days, parse_size};
 use crate::volumes::is_inside;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
 pub struct Hit {
@@ -108,6 +109,8 @@ pub struct Filter {
     pub until: Option<i64>,
     /// Any of these will do, and none means any codec.
     pub codecs: Vec<Codec>,
+    /// Any of these rows of the type breakdown will do, and none means any type.
+    pub types: Vec<String>,
     /// Only what is inside one of these folders.
     pub under: Vec<Vec<u8>>,
     /// Only what is directly in those folders, or with none chosen, directly in
@@ -151,6 +154,7 @@ impl Filter {
             || self.from.is_some()
             || self.until.is_some()
             || !self.codecs.is_empty()
+            || !self.types.is_empty()
             || self.loose
             || self.only == Some(Only::Files)
     }
@@ -208,7 +212,17 @@ impl Filter {
                     self.only = Some(Only::Folders);
                     Ok(())
                 }
-                _ => Err(format!("\"{value}\" is not a type. Try file or folder.")),
+                _ => any().try_for_each(|asked| {
+                    let kind = KINDS.iter().find(|(kind, _)| kind.eq_ignore_ascii_case(&asked));
+                    let Some((kind, _)) = kind else {
+                        let known = KINDS.map(|(kind, _)| kind.to_lowercase()).join(", ");
+                        return Err(format!(
+                            "\"{asked}\" is not a type. Try file, folder, {known}, or ext:{asked}."
+                        ));
+                    };
+                    self.types.push(kind.to_string());
+                    Ok(())
+                }),
             },
         })
     }
@@ -552,9 +566,12 @@ impl Query {
             } else {
                 allowed
             };
+            // Whether files with an ending are of a type that is asked for.
+            let mut types = HashMap::new();
             for file in part.files() {
                 if allowed[index.files.dir[file] as usize]
                     && self.file_allows(part, file, &codecs)
+                    && self.type_allows(index.file_name(file), &mut types)
                     && self.matches_file(index, file, &mut buffer)
                 {
                     take(Found {
@@ -635,6 +652,14 @@ impl Query {
             return filter.extensions.iter().any(|e| e == extension);
         }
         true
+    }
+
+    fn type_allows<'s>(&self, name: &'s [u8], known: &mut HashMap<Option<&'s [u8]>, bool>) -> bool {
+        let wanted = &self.filter.types;
+        wanted.is_empty() || {
+            let ending = kinds::ending(name);
+            *known.entry(ending).or_insert_with(|| wanted.contains(&kinds::of_ending(ending)))
+        }
     }
 
     fn matches_file(&self, index: &Index, file: usize, buffer: &mut Vec<u8>) -> bool {

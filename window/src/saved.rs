@@ -1,6 +1,7 @@
 //! The filter controls of Find, and the sets of them a person keeps.
 
 use drabscan::clock;
+use drabscan::kinds;
 use drabscan::search::{Age, Codec, Filter, Only};
 use drabscan::text;
 use std::io;
@@ -9,12 +10,12 @@ use std::path::Path;
 /// The kind buttons, and the file types each one stands for.
 pub const KINDS: [(&str, &str); 8] = [
     ("Everything", ""),
-    ("Video", "mov mp4 mxf m4v mkv avi mpg mpeg mts m2ts ts webm wmv flv r3d braw dv vob"),
-    ("Audio", "wav aif aiff mp3 m4a aac flac ogg opus wma bwf w64"),
-    ("Pictures", "jpg jpeg png tif tiff gif bmp webp heic psd dpx exr raw cr2 cr3 nef arw dng"),
-    ("Documents", "pdf doc docx xls xlsx ppt pptx txt md rtf csv odt ods odp"),
-    ("Archives", "zip 7z rar tar gz bz2 xz iso dmg"),
-    ("Programs", "exe msi msix appx bat cmd ps1 dll"),
+    kinds::KINDS[0],
+    kinds::KINDS[1],
+    kinds::KINDS[2],
+    kinds::KINDS[3],
+    kinds::KINDS[4],
+    kinds::KINDS[5],
     ("Folders", ""),
 ];
 const FOLDERS: usize = 7;
@@ -35,6 +36,8 @@ pub struct Narrow {
     pub changed_from: String,
     pub changed_to: String,
     pub codecs: Vec<String>,
+    /// Names of rows of the type breakdown.
+    pub type_rows: Vec<String>,
     /// Names of rows of the age breakdown.
     pub ages: Vec<String>,
     pub folders: Vec<Vec<u8>>,
@@ -98,6 +101,7 @@ impl Narrow {
             from,
             until,
             codecs: self.codecs.iter().cloned().map(Codec::Is).collect(),
+            types: self.type_rows.clone(),
             ages: self.ages.iter().filter_map(|row| Age::of_row(row)).collect(),
             under: self.folders.clone(),
             loose: self.loose,
@@ -111,6 +115,7 @@ impl Narrow {
         if self.no_files {
             (filter.min_size, filter.max_size, filter.loose) = (None, None, false);
             filter.codecs.clear();
+            filter.types.clear();
             filter.ages.clear();
         }
         (filter, problem)
@@ -177,8 +182,13 @@ fn write(saved: &Saved) -> String {
     ];
     let mut line = cells.map(|c| cell(c)).join("\t");
     // 1.0.0 passes over lines that are longer, so only those that need it are.
-    if !n.changed_from.is_empty() || !n.changed_to.is_empty() {
+    let typed = !n.type_rows.is_empty();
+    if typed || !n.changed_from.is_empty() || !n.changed_to.is_empty() {
         line += &format!("\t{}\t{}", cell(&n.changed_from), cell(&n.changed_to));
+    }
+    // And 1.2.0 passes over lines longer than that.
+    if typed {
+        line += &format!("\t{}", cell(&join(&n.type_rows)));
     }
     line
 }
@@ -189,6 +199,7 @@ fn cell(text: &str) -> String {
 
 fn read(line: &str) -> Option<Saved> {
     let mut cells: Vec<_> = line.split('\t').collect();
+    let type_rows = if cells.len() == 13 { cells.pop().unwrap_or_default() } else { "" };
     let dates = if cells.len() == 12 { cells.split_off(10) } else { vec![""; 2] };
     let [name, text, kind, types, over, under, codec, age, folder, flags] = cells[..] else {
         return None;
@@ -214,6 +225,7 @@ fn read(line: &str) -> Option<Saved> {
             changed_from: dates[0].into(),
             changed_to: dates[1].into(),
             codecs: each(codec),
+            type_rows: each(type_rows),
             ages: each(age),
             folders: each(folder).into_iter().map(String::into_bytes).collect(),
             loose: flags.contains('l'),
@@ -339,6 +351,25 @@ mod tests {
         saved.narrow.changed_from = "2025-01".into();
         saved.narrow.changed_to = "2025-06-30".into();
         assert_eq!(read(&write(&saved)), Some(saved));
+    }
+
+    #[test]
+    fn a_saved_filter_keeps_the_type_it_was_made_from() {
+        let mut saved = read("mine\tharbor\t+2\tmov\t1GB\t\t\t\t\tl").unwrap();
+        assert!(saved.narrow.type_rows.is_empty());
+        saved.narrow.type_rows = vec!["Pictures".into(), ".vmdk files".into()];
+        assert_eq!(read(&write(&saved)), Some(saved.clone()));
+        saved.narrow.changed_to = "2025-06-30".into();
+        assert_eq!(read(&write(&saved)), Some(saved));
+    }
+
+    #[test]
+    fn hiding_the_files_puts_the_types_aside() {
+        let types = vec!["Pictures".into()];
+        let mut narrow = Narrow { type_rows: types.clone(), ..Narrow::default() };
+        assert_eq!(narrow.filter().0.types, types);
+        narrow.no_files = true;
+        assert!(narrow.filter().0.types.is_empty());
     }
 
     #[test]

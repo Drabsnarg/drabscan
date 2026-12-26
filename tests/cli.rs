@@ -55,12 +55,20 @@ fn scanned() -> Setup {
 }
 
 #[test]
-fn scan_then_report_shows_all_three_breakdowns() {
+fn scan_then_report_shows_all_four_breakdowns() {
     let s = scanned();
     let out = s.ok(&["report"]);
-    for part in
-        ["By codec", "By project", "By age", "ProRes 422 HQ", "H.264", "Harbor Film", "Other"]
-    {
+    for part in [
+        "By codec",
+        "By file type",
+        "By project",
+        "By age",
+        "ProRes 422 HQ",
+        "H.264",
+        "Documents",
+        "Harbor Film",
+        "Other",
+    ] {
         assert!(out.contains(part), "{part} is missing from:\n{out}");
     }
     let one = s.ok(&["report", "--by", "codec"]);
@@ -407,7 +415,7 @@ fn a_report_as_json_has_the_same_numbers_in_full() {
     let out = json(&s, &["report", "--json"]);
     assert_eq!(out["files"], 3);
     let total = out["total_bytes"].as_u64().unwrap();
-    for by in ["by_codec", "by_project", "by_age"] {
+    for by in ["by_codec", "by_type", "by_project", "by_age"] {
         let rows = out[by]["rows"].as_array().unwrap();
         let sum: u64 = rows.iter().map(|r| r["bytes"].as_u64().unwrap()).sum();
         assert_eq!(sum, total, "{by}");
@@ -425,6 +433,20 @@ fn a_report_as_json_has_the_same_numbers_in_full() {
     let sum: u64 = rows.iter().map(|r| r["bytes"].as_u64().unwrap()).sum();
     assert_eq!(codecs["left_out"]["rows"], 2);
     assert_eq!(sum + codecs["left_out"]["bytes"].as_u64().unwrap(), total, "it still adds up");
+}
+
+#[test]
+fn space_by_type_is_the_same_in_words_in_json_and_in_a_search() {
+    let s = scanned();
+    let words = s.ok(&["report", "--by", "type"]);
+    assert!(words.contains("Documents") && !words.contains("By codec"), "{words}");
+    let out = json(&s, &["report", "--json", "--by", "type"]);
+    assert!(out.get("by_codec").is_none());
+    let rows = out["by_type"]["rows"].as_array().unwrap();
+    let row = |name: &str| rows.iter().find(|r| r["name"] == name).unwrap();
+    assert_eq!((&row("Documents")["bytes"], &row("Documents")["files"]), (&50.into(), &1.into()));
+    let found = json(&s, &["find", "type:video", "--json"]);
+    assert_eq!(found["found"], row("Video")["files"]);
 }
 
 #[test]

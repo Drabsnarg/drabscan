@@ -1,10 +1,57 @@
 # Handoff
 
+## Not released: space by file type (2026-12-25)
+
+Branch `claude/project-thread-fa5cvm`, made from `claude/drabscan-release` at fe150b6. The version
+number is unchanged. A fresh session reviewed 85c480f and passed it with nothing that blocks a merge.
+After that the duplicate finder was merged into the branch, with no change to either beyond the number
+of tabs, and all of GitHub's tests passed on 7372c36. Merged into `claude/drabscan-release` as pull
+request 8 on 2026-12-26, after the owner's yes. No release was asked for.
+
+The codec breakdown has one row for everything that is not video or sound. This adds a fourth
+breakdown for all files, from the names in the saved scans. No scan is needed and no file is read.
+
+- **`src/kinds.rs`** has the types and their endings. The kind buttons of Find now use the same list,
+  which gained some endings, such as `3gp`, `orf` and `pkg`. An ending that is in no type has a row of
+  its own (`.vmdk files`), so nothing large hides in "Other". No ending, one over 16 letters, or one
+  with spaces or signs in it goes to "Other: no file type".
+- **`report::by_type`**, `drabscan report --by type`, and `by_type` in `--json`. A plain
+  `drabscan report` shows the new table too.
+- **"File type"** in the window. A click lists the files of a row, and a button in Find lets the type go
+  again. `type:pictures` does the same as typed words.
+
+| Done check | Result | Evidence |
+| --- | --- | --- |
+| The rows add up to the same total as the other breakdowns | Pass | `types_add_up_to_the_total_across_scans`, `a_report_as_json_has_the_same_numbers_in_full` |
+| A click on a row lists exactly its files | Pass | `searching_for_a_type_finds_exactly_the_files_of_its_row`, `a_type_row_leads_to_its_files_and_can_be_let_go` |
+| The terminal and `--json` give the same numbers | Pass | `space_by_type_is_the_same_in_words_in_json_and_in_a_search` |
+
+Worth a close look in the review:
+
+- `Filter::types` and `by_type` must agree on every name. Both go through `kinds::ending` and
+  `kinds::of_ending`. The older `ext:` filter has a rule of its own: it takes `.jpg`, a name with
+  nothing before the dot, for a picture, and the breakdown does not.
+- `filters.txt`: a saved filter with a type has 13 cells. 1.2.0 and older pass over such a line, and
+  lose it if they then save filters of their own.
+- The window lists 500 types and sums the rest (`TYPES` in `window/src/app.rs`), as the list is laid
+  out for each picture. The export and `--limit 0` have all.
+
+Known: `.ts` counts as Video, also for TypeScript. Endings that a program numbers, such as `.001`, each
+get a row. The review named four small things, left as they are: the `.jpg` rule above; "Other: no file
+type" shows with 0 files when there are none; `type:folder type:video` finds nothing and gives no hint
+why; and a terminal cannot list the files of the "no file type" row.
+
+On one Linux machine, with a million made-up files, `report --by type` took 0.08 s in all and `find
+type:video` 0.3 s, no slower than `ext:mov`.
+
+Not tried: a real drive, and anything by hand.
+
 ## Not released: the list of duplicates (2026-12-25)
 
 Branch `claude/project-thread-1rb4n3`, made from `claude/drabscan-release` at fe150b6. The version
-number is unchanged. No pull request yet. A fresh session
-reviewed a3ef529 and passed it with nothing to change. Next: the owner's yes to a merge.
+number is unchanged. A fresh session reviewed a3ef529 and passed it with nothing to change. Merged into
+`claude/drabscan-release` as pull request 7 (5ea4a7d) on 2026-12-25, after the owner's yes. No release
+was asked for.
 
 The owner asked for photo cleanup and OK'd step one only, a view that **lists** exact duplicates, and
 then asked for "duplicates of everything". It moves, renames and deletes nothing. Not approved to
