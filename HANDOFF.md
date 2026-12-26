@@ -3,10 +3,10 @@
 ## Not released: space by file type (2026-12-25)
 
 Branch `claude/project-thread-fa5cvm`, made from `claude/drabscan-release` at fe150b6. The version
-number is unchanged. No pull request yet. A fresh session reviewed 85c480f and passed it with nothing
-that blocks a merge. After that the duplicate finder was merged into this branch, with no change to
-either beyond the number of tabs. Next: the owner's yes to a merge. The owner picked this from a list of ideas and asked for nothing to be merged or released
-without a new yes.
+number is unchanged. A fresh session reviewed 85c480f and passed it with nothing that blocks a merge.
+After that the duplicate finder was merged into the branch, with no change to either beyond the number
+of tabs, and all of GitHub's tests passed on 7372c36. Merged into `claude/drabscan-release` as pull
+request 8 on 2026-12-26, after the owner's yes. No release was asked for.
 
 The codec breakdown has one row for everything that is not video or sound. This adds a fourth
 breakdown for all files, from the names in the saved scans. No scan is needed and no file is read.
