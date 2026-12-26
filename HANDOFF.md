@@ -1,6 +1,18 @@
 # Handoff
 
-## Not released: space by file type (2026-12-25)
+## 1.3.0, the player, file changes, codec details, duplicates and file types (2026-12-26)
+
+On 2026-12-26 the owner asked for a release to download from GitHub. Branch
+`claude/project-thread-07g53l`, made from `claude/drabscan-release` at 4a1be4f. It only raises the
+version number to 1.3.0 and corrects this file: the program is what was merged in pull requests 4 to 8,
+each reviewed by a fresh session. Those five parts are the next five sections.
+
+Not tried by hand, by anyone: any of the five on a real Windows PC, Mac or network share. The release
+notes say so. This is the first version that the update check of 1.2.0 can offer.
+
+Release steps are the ones under 1.0.0.
+
+## In 1.3.0: space by file type (2026-12-25)
 
 Branch `claude/project-thread-fa5cvm`, made from `claude/drabscan-release` at fe150b6. The version
 number is unchanged. A fresh session reviewed 85c480f and passed it with nothing that blocks a merge.
@@ -46,7 +58,7 @@ type:video` 0.3 s, no slower than `ext:mov`.
 
 Not tried: a real drive, and anything by hand.
 
-## Not released: the list of duplicates (2026-12-25)
+## In 1.3.0: the list of duplicates (2026-12-25)
 
 Branch `claude/project-thread-1rb4n3`, made from `claude/drabscan-release` at fe150b6. The version
 number is unchanged. A fresh session reviewed a3ef529 and passed it with nothing to change. Merged into
@@ -99,7 +111,7 @@ Not tried: a real drive or photo library, a real network share on Windows or a M
 file, and anything by hand. The engine's Windows and Mac parts were linted from Linux. GitHub's machines
 run the tests.
 
-## Not released: codec details and preview (2026-12-24)
+## In 1.3.0: codec details and preview (2026-12-24)
 
 Branch `claude/project-thread-jzo88f`, made from `claude/drabscan-release` after 1.2.0. The version
 number is unchanged. The player and the file changes are merged into this branch. On 2026-12-24 the owner
@@ -146,7 +158,7 @@ Known limits: interlaced H.264 is not called that unless the container says so, 
 that it is possible. HEVC in a transport stream shows its codec and duration only. One file is read at a
 time, so a slow picture holds up the next preview.
 
-## Not released: changing files (2026-12-24)
+## In 1.3.0: changing files (2026-12-24)
 
 Branch `claude/project-thread-janvh4`, made from `claude/drabscan-release` with 1.2.0 in it. The version
 is still 1.2.0 and has to be raised before a release. Merged into `claude/drabscan-release` as pull
@@ -209,7 +221,7 @@ by FFmpeg: then its change fails and says so, and the file stays. Nobody has tri
 Left for later: undo, a new-folder button, renaming many at once, two folders side by side, and drag
 and drop.
 
-## Not released: the player (branch `claude/drabscan-player`, merged 2026-12-24)
+## In 1.3.0: the player (branch `claude/drabscan-player`, merged 2026-12-24)
 
 Made from `claude/drabscan-release` at 1.2.0. The owner asked for a video player in drabscan, on a
 branch of its own. It was merged into `claude/drabscan-release` as pull request 4 (9dae834). No version set.
